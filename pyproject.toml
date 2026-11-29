@@ -29,7 +29,9 @@ gcs = [
     "google-cloud-storage>=2.19.0",
 ]
 duckdb = [
-    "duckdb>=1.5.3,<2",
+    # 1.5.4 va in INTERNAL Error ("Failed to bind column reference") su
+    # window function dopo un GROUP BY; 1.5.6 verificato ok.
+    "duckdb>=1.5.6,<2",
     "pandas>=2.0",
 ]
 dev = [
