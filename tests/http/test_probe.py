@@ -50,6 +50,58 @@ class TestProbeUrlHeaders:
         assert result["method"] == "head"
         assert result["final_url"] == "https://example.com/data.csv"
 
+    def test_head_exposes_validators(self, mock_client):
+        """HEAD → ETag e Last-Modified esposti, lookup case-insensitive."""
+        resp = _FakeResponse(
+            status_code=200,
+            headers={
+                "content-length": "1234",
+                "etag": '"abc123"',
+                "LAST-MODIFIED": "Tue, 01 Dec 2026 06:00:00 GMT",
+            },
+            url="https://example.com/data.csv",
+        )
+        mock_client.head = lambda url, **kw: _result(response=resp)
+
+        result = probe_url_headers("https://example.com/data.csv", client=mock_client)
+        assert result["etag"] == '"abc123"'
+        assert result["last_modified"] == "Tue, 01 Dec 2026 06:00:00 GMT"
+
+    def test_no_validators_is_none(self, mock_client):
+        """Server senza validatori → campi None, non stringa vuota."""
+        resp = _FakeResponse(
+            status_code=200,
+            headers={"Content-Type": "text/csv", "ETag": ""},
+            url="https://example.com/data.csv",
+        )
+        mock_client.head = lambda url, **kw: _result(response=resp)
+
+        result = probe_url_headers("https://example.com/data.csv", client=mock_client)
+        assert result["etag"] is None
+        assert result["last_modified"] is None
+
+    def test_get_range_exposes_validators(self, mock_client):
+        """GET Range fallback → i validatori arrivano dalla risposta parziale."""
+        mock_client.head = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=500, headers={})
+        )
+        range_resp = _FakeResponse(
+            status_code=206,
+            headers={
+                "Content-Range": "bytes 0-0/9999",
+                "Content-Type": "text/csv",
+                "ETag": 'W/"v1"',
+                "Last-Modified": "Mon, 30 Nov 2026 10:00:00 GMT",
+            },
+            url="https://example.com/data.csv",
+        )
+        mock_client.get = lambda url, **kw: _result(response=range_resp)
+
+        result = probe_url_headers("https://example.com/data.csv", client=mock_client)
+        assert result["method"] == "get_range"
+        assert result["etag"] == 'W/"v1"'
+        assert result["last_modified"] == "Mon, 30 Nov 2026 10:00:00 GMT"
+
     def test_head_404_returns_status(self, mock_client):
         """HEAD 404 → restituisce lo status (non solleva eccezione)."""
         resp = _FakeResponse(status_code=404, headers={}, url="https://example.com/notfound")
