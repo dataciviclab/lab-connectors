@@ -99,11 +99,11 @@ def probe_url_headers(
         and head_result.response.status_code < 500
     ):
         resp = head_result.response
-        ct_len = resp.headers.get("Content-Length")
+        ct_len = _header(resp.headers, "Content-Length")
         return _build(
             status_code=resp.status_code,
-            content_type=resp.headers.get("Content-Type"),
-            content_disposition=resp.headers.get("Content-Disposition"),
+            content_type=_header(resp.headers, "Content-Type"),
+            content_disposition=_header(resp.headers, "Content-Disposition"),
             content_length=int(ct_len) if ct_len and ct_len.isdigit() else None,
             final_url=resp.url,
             method="head",
@@ -115,20 +115,20 @@ def probe_url_headers(
     if range_result.is_ok and range_result.response is not None:
         resp = range_result.response
         if resp.status_code == 206:
-            cr = resp.headers.get("Content-Range", "")
+            cr = _header(resp.headers, "Content-Range") or ""
             file_size = (
                 int(cr.split("/")[-1].strip())
                 if cr and "/" in cr and cr.split("/")[-1].strip().isdigit()
                 else None
             )
         else:
-            ct_len = resp.headers.get("Content-Length")
+            ct_len = _header(resp.headers, "Content-Length")
             file_size = int(ct_len) if ct_len and ct_len.isdigit() else None
         getattr(resp, "close", lambda: None)()
         return _build(
             status_code=resp.status_code,
-            content_type=resp.headers.get("Content-Type"),
-            content_disposition=resp.headers.get("Content-Disposition"),
+            content_type=_header(resp.headers, "Content-Type"),
+            content_disposition=_header(resp.headers, "Content-Disposition"),
             content_length=file_size,
             final_url=resp.url,
             method="get_range",

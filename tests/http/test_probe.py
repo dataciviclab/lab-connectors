@@ -51,11 +51,12 @@ class TestProbeUrlHeaders:
         assert result["final_url"] == "https://example.com/data.csv"
 
     def test_head_exposes_validators(self, mock_client):
-        """HEAD → ETag e Last-Modified esposti, lookup case-insensitive."""
+        """HEAD → tutti gli header letti case-insensitive, validatori inclusi."""
         resp = _FakeResponse(
             status_code=200,
             headers={
                 "content-length": "1234",
+                "content-type": "text/csv",
                 "etag": '"abc123"',
                 "LAST-MODIFIED": "Tue, 01 Dec 2026 06:00:00 GMT",
             },
@@ -64,6 +65,8 @@ class TestProbeUrlHeaders:
         mock_client.head = lambda url, **kw: _result(response=resp)
 
         result = probe_url_headers("https://example.com/data.csv", client=mock_client)
+        assert result["content_length"] == 1234
+        assert result["content_type"] == "text/csv"
         assert result["etag"] == '"abc123"'
         assert result["last_modified"] == "Tue, 01 Dec 2026 06:00:00 GMT"
 
@@ -88,8 +91,8 @@ class TestProbeUrlHeaders:
         range_resp = _FakeResponse(
             status_code=206,
             headers={
-                "Content-Range": "bytes 0-0/9999",
-                "Content-Type": "text/csv",
+                "content-range": "bytes 0-0/9999",
+                "content-type": "text/csv",
                 "ETag": 'W/"v1"',
                 "Last-Modified": "Mon, 30 Nov 2026 10:00:00 GMT",
             },
@@ -99,6 +102,8 @@ class TestProbeUrlHeaders:
 
         result = probe_url_headers("https://example.com/data.csv", client=mock_client)
         assert result["method"] == "get_range"
+        assert result["content_length"] == 9999
+        assert result["content_type"] == "text/csv"
         assert result["etag"] == 'W/"v1"'
         assert result["last_modified"] == "Mon, 30 Nov 2026 10:00:00 GMT"
 
