@@ -18,6 +18,7 @@
     "catalog_inventory_report": "catalog_inventory/catalog_inventory_report.json",
     "catalog_inventory_source_check": "catalog_inventory/source-check/source_check_results.parquet",
     "mart_parquet": "{slug}/{year}/{table}.parquet",
-    "mart_parquet_flat": "{slug}/{table}.parquet"
+    "mart_parquet_flat": "{slug}/{table}.parquet",
+    "metadata_json_flat": "{slug}/metadata.json"
   }
 }
