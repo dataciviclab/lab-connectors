@@ -100,6 +100,51 @@ def _apply_env_settings(con: duckdb.DuckDBPyConnection) -> None:
         con.execute("SET preserve_insertion_order=false")
 
 
+def open_connection(
+    database: str = ":memory:",
+    extensions: list[str] | None = None,
+    config: dict[str, Any] | None = None,
+    client: str | None = None,
+) -> Any:
+    """Apre una connessione DuckDB con la config del Lab, senza context manager.
+
+    Stessa configurazione di :func:`safe_connect`, per chi deve tenere la
+    connessione viva (cache di una dashboard, MCP con connessione persistente).
+    La chiusura è a carico del chiamante.
+
+    Args:
+        database: Path al database o ``":memory:"`` (default).
+        extensions: Lista di estensioni DuckDB (``["httpfs"]``, ``["icu"]``).
+        config: Config DuckDB (es. ``GCS_S3_CONFIG``). Sovrascrive i default.
+        client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``.
+
+    Returns:
+        duckdb.DuckDBPyConnection — connessione aperta.
+
+    """
+    import duckdb
+
+    merged_config: dict[str, Any] = {**_default_config(client), **(config or {})}
+    con = duckdb.connect(database, config=merged_config)
+    try:
+        con.execute("PRAGMA disable_progress_bar")
+        _apply_env_settings(con)
+        if extensions:
+            for ext in extensions:
+                con.execute(f"INSTALL {ext}")
+                con.execute(f"LOAD {ext}")
+        # httpfs: la config passata a duckdb.connect() non viene riconosciuta
+        # dall'estensione. Va applicata via SET dopo LOAD.
+        if config:
+            for k, v in config.items():
+                if k.startswith("s3_"):
+                    con.execute(f"SET {k} = '{v}'")
+    except Exception:
+        con.close()
+        raise
+    return con
+
+
 @contextmanager
 def safe_connect(
     database: str = ":memory:",
@@ -125,24 +170,8 @@ def safe_connect(
         duckdb.DuckDBPyConnection — connessione aperta.
 
     """
-    import duckdb
-
-    merged_config: dict[str, Any] = {**_default_config(client), **(config or {})}
-
-    con = duckdb.connect(database, config=merged_config)
+    con = open_connection(database, extensions=extensions, config=config, client=client)
     try:
-        con.execute("PRAGMA disable_progress_bar")
-        _apply_env_settings(con)
-        if extensions:
-            for ext in extensions:
-                con.execute(f"INSTALL {ext}")
-                con.execute(f"LOAD {ext}")
-        # httpfs: la config passata a duckdb.connect() non viene riconosciuta
-        # dall'estensione. Va applicata via SET dopo LOAD.
-        if config:
-            for k, v in config.items():
-                if k.startswith("s3_"):
-                    con.execute(f"SET {k} = '{v}'")
         yield con
     finally:
         try:

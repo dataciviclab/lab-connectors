@@ -14,7 +14,7 @@ pytest.importorskip("duckdb")
 
 import duckdb
 
-from lab_connectors.duckdb import gcs_connect, safe_connect
+from lab_connectors.duckdb import gcs_connect, open_connection, safe_connect
 from lab_connectors.duckdb.core import GCS_S3_CONFIG
 
 pytestmark = pytest.mark.contract
@@ -328,3 +328,26 @@ class TestClientName:
         with safe_connect(client=bad) as con:
             value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
         assert value and value[0] == "dcl-unknown/0"
+
+
+class TestOpenConnection:
+    """`open_connection` — stessa config di safe_connect, senza context manager."""
+
+    def test_connessione_resta_aperta(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DCL_CLIENT_NAME", "dcl-dashboard/1.0")
+        con = open_connection()
+        try:
+            value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
+            assert value and value[0] == "dcl-dashboard/1.0"
+            assert con.execute("SELECT 1").fetchone() == (1,)
+        finally:
+            con.close()
+
+    def test_client_esplicito_vince_sull_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DCL_CLIENT_NAME", "dcl-env/1.0")
+        con = open_connection(client="dcl-persistente/2.0")
+        try:
+            value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
+            assert value and value[0] == "dcl-persistente/2.0"
+        finally:
+            con.close()
