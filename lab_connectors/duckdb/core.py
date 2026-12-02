@@ -69,20 +69,25 @@ _DEFAULT_CLIENT_NAME = "dcl-unknown/0"
 _CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$")
 
 
-def client_name() -> str:
-    """Nome del client per i usage log GCS (``DCL_CLIENT_NAME``).
+def _clean_client_name(raw: str | None) -> str:
+    """Valida un nome client; valori non conformi cadono sul default.
 
-    Valori non conformi (spazi, virgolette, caratteri di controllo) cadono sul
-    default: l'env non deve poter rompere la connessione né iniettare testo
-    nell'header.
+    Spazi, virgolette e caratteri di controllo non devono poter rompere la
+    connessione né iniettare testo nell'header.
     """
-    raw = (os.environ.get(_CLIENT_NAME_ENV) or "").strip()
-    return raw if _CLIENT_NAME_RE.match(raw) else _DEFAULT_CLIENT_NAME
+    value = (raw or "").strip()
+    return value if _CLIENT_NAME_RE.match(value) else _DEFAULT_CLIENT_NAME
 
 
-def _default_config() -> dict[str, str]:
+def client_name() -> str:
+    """Nome del client per i usage log GCS (``DCL_CLIENT_NAME``)."""
+    return _clean_client_name(os.environ.get(_CLIENT_NAME_ENV))
+
+
+def _default_config(client: str | None = None) -> dict[str, str]:
     limit = os.environ.get(_MEMORY_LIMIT_ENV, _DEFAULT_MEMORY_LIMIT)
-    return {"memory_limit": limit, "custom_user_agent": client_name()}
+    name = _clean_client_name(client) if client is not None else client_name()
+    return {"memory_limit": limit, "custom_user_agent": name}
 
 
 def _apply_env_settings(con: duckdb.DuckDBPyConnection) -> None:
@@ -100,6 +105,7 @@ def safe_connect(
     database: str = ":memory:",
     extensions: list[str] | None = None,
     config: dict[str, Any] | None = None,
+    client: str | None = None,
 ) -> Generator[Any, None, None]:
     """Context manager per connessioni DuckDB.
 
@@ -112,6 +118,8 @@ def safe_connect(
         extensions: Lista di estensioni DuckDB (``["httpfs"]``, ``["icu"]``).
         config: Config DuckDB (es. ``GCS_S3_CONFIG``). Sovrascrive i default,
             incluse le env var.
+        client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``. Utile
+            agli script che vogliono un'identità senza sporcare l'ambiente.
 
     Yields:
         duckdb.DuckDBPyConnection — connessione aperta.
@@ -119,7 +127,7 @@ def safe_connect(
     """
     import duckdb
 
-    merged_config: dict[str, Any] = {**_default_config(), **(config or {})}
+    merged_config: dict[str, Any] = {**_default_config(client), **(config or {})}
 
     con = duckdb.connect(database, config=merged_config)
     try:

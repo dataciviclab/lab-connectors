@@ -312,3 +312,19 @@ class TestClientName:
         assert client_name() == "dcl-mcp/1.0"
         monkeypatch.delenv("DCL_CLIENT_NAME")
         assert client_name() == "dcl-unknown/0"
+
+    def test_parametro_client_vince_sull_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Lo script dichiara la propria identità senza toccare l'ambiente."""
+        monkeypatch.setenv("DCL_CLIENT_NAME", "dcl-env/1.0")
+        with safe_connect(client="cf-crosswalk/1.0") as con:
+            value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
+        assert value and value[0] == "cf-crosswalk/1.0"
+
+    @pytest.mark.parametrize("bad", ["", "con spazi", "quote'inside", "a;drop"])
+    def test_parametro_client_non_conforme_cade_sul_default(
+        self, monkeypatch: pytest.MonkeyPatch, bad: str
+    ) -> None:
+        monkeypatch.delenv("DCL_CLIENT_NAME", raising=False)
+        with safe_connect(client=bad) as con:
+            value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
+        assert value and value[0] == "dcl-unknown/0"
