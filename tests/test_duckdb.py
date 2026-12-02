@@ -343,6 +343,23 @@ class TestOpenConnection:
         finally:
             con.close()
 
+    def test_client_invalido_con_env_cade_sul_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Un override esplicito ma invalido non eredita l'env in silenzio."""
+        monkeypatch.setenv("DCL_CLIENT_NAME", "dcl-env/1.0")
+        with safe_connect(client="con spazi") as con:
+            value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
+        assert value and value[0] == "dcl-unknown/0"
+
+    @pytest.mark.parametrize("empty", ["", "   "])
+    def test_client_vuoto_non_oscura_env(self, monkeypatch: pytest.MonkeyPatch, empty: str) -> None:
+        """Vuoto = nessun override: chi fa `client=env.get(...) or ""` tiene l'env."""
+        monkeypatch.setenv("DCL_CLIENT_NAME", "dcl-env/1.0")
+        with safe_connect(client=empty) as con:
+            value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
+        assert value and value[0] == "dcl-env/1.0"
+
     def test_client_esplicito_vince_sull_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DCL_CLIENT_NAME", "dcl-env/1.0")
         con = open_connection(client="dcl-persistente/2.0")

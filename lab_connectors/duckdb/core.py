@@ -86,7 +86,9 @@ def client_name() -> str:
 
 def _default_config(client: str | None = None) -> dict[str, str]:
     limit = os.environ.get(_MEMORY_LIMIT_ENV, _DEFAULT_MEMORY_LIMIT)
-    name = _clean_client_name(client) if client is not None else client_name()
+    # Vuoto o soli spazi = nessun override: chi fa
+    # `client=os.environ.get("X") or ""` non deve perdere `DCL_CLIENT_NAME`.
+    name = _clean_client_name(client) if client and client.strip() else client_name()
     return {"memory_limit": limit, "custom_user_agent": name}
 
 
@@ -117,6 +119,7 @@ def open_connection(
         extensions: Lista di estensioni DuckDB (``["httpfs"]``, ``["icu"]``).
         config: Config DuckDB (es. ``GCS_S3_CONFIG``). Sovrascrive i default.
         client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``.
+            Vuoto o soli spazi = nessun override (si usa l'env).
 
     Returns:
         duckdb.DuckDBPyConnection — connessione aperta.
@@ -163,7 +166,8 @@ def safe_connect(
         extensions: Lista di estensioni DuckDB (``["httpfs"]``, ``["icu"]``).
         config: Config DuckDB (es. ``GCS_S3_CONFIG``). Sovrascrive i default,
             incluse le env var.
-        client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``. Utile
+        client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``.
+            Vuoto o soli spazi = nessun override (si usa l'env). Utile
             agli script che vogliono un'identità senza sporcare l'ambiente.
 
     Yields:
