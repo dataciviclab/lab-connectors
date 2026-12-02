@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-05-20",
+  "updated_at": "2026-12-02",
   "description": "Path contract canonici GCS per DataCivicLab. I pattern sono relativi al bucket root.",
   "docs_url": "https://github.com/dataciviclab/lab-connectors/tree/main/lab_connectors/gcs/paths.py",
   "buckets": {
@@ -10,6 +10,7 @@
   "patterns": {
     "clean_parquet": "{slug}/{year}/{slug}_{year}_clean.parquet",
     "clean_parquet_flat": "{slug}/{slug}_{year}_clean.parquet",
+    "metadata_json": "{slug}/{year}/metadata.json",
     "pipeline_run": "{slug}/{year}/pipeline_run.json",
     "catalog_manifest": "catalog/manifest.json",
     "catalog_signals": "catalog/catalog_signals.json",
