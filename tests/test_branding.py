@@ -18,7 +18,7 @@ def _brand_dir():
 @pytest.mark.pure_unit
 def test_asset_spediti_e_svg_validi():
     """I tre asset di brand sono nel pacchetto e sono SVG validi."""
-    for name in ("symbol.svg", "symbol-on-dark.svg", "favicon.svg"):
+    for name in ("symbol.svg", "symbol-on-dark.svg", "favicon.svg", "favicon-dark.svg"):
         path = _brand_dir().joinpath(name)
         assert path.is_file(), f"{name} mancante nel pacchetto"
         root = ET.fromstring(path.read_text())

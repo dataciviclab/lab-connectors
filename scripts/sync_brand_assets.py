@@ -22,7 +22,9 @@ import shutil
 import sys
 from pathlib import Path
 
-FILES = ("symbol.svg", "symbol-on-dark.svg", "favicon.svg")
+# La favicon adattiva è la variante per le schede del browser in tema scuro:
+# un solo file lascia il marchio invisibile su metà delle schede.
+FILES = ("symbol.svg", "symbol-on-dark.svg", "favicon.svg", "favicon-dark.svg")
 CANONICAL = "infra/lab-ops/standards/assets/logo"
 TARGET = Path(__file__).parents[1] / "lab_connectors" / "assets" / "brand"
 MANIFEST = TARGET / "MANIFEST.json"
