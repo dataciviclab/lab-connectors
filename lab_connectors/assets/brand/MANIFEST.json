@@ -1,0 +1,22 @@
+{
+  "note": "copia verificata degli asset canonici di lab-ops; non modificare qui",
+  "canonical": "infra/lab-ops/standards/assets/logo",
+  "files": {
+    "symbol.svg": {
+      "sha256": "1c85ac6a3f2f5e6549c10b33ec4b5e242e75348016645df4990edc023b46679e",
+      "source": "infra/lab-ops/standards/assets/logo/symbol.svg"
+    },
+    "symbol-on-dark.svg": {
+      "sha256": "613a9661a28bc1dffaa051195024f42278126294dc7992dd814f9b3ddcaebc77",
+      "source": "infra/lab-ops/standards/assets/logo/symbol-on-dark.svg"
+    },
+    "favicon.svg": {
+      "sha256": "71c7c561f718da87fab3c7ca8afffb7cdf3f546fe383424a9618eade5895dc69",
+      "source": "infra/lab-ops/standards/assets/logo/favicon.svg"
+    },
+    "favicon-dark.svg": {
+      "sha256": "613a9661a28bc1dffaa051195024f42278126294dc7992dd814f9b3ddcaebc77",
+      "source": "infra/lab-ops/standards/assets/logo/favicon-dark.svg"
+    }
+  }
+}

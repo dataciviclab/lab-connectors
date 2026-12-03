@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img"><title>DataCivicLab</title>
+    <rect x="2.5" y="4.0" width="5.0" height="5.0" rx="0.75" fill="currentColor"/>
+    <rect x="9.5" y="4.0" width="5.0" height="5.0" rx="0.75" fill="currentColor"/>
+    <rect x="2.5" y="11.0" width="5.0" height="10.5" rx="0.75" fill="currentColor"/>
+    <rect x="9.5" y="11.0" width="5.0" height="5.0" rx="0.75" fill="currentColor"/>
+    <rect x="9.5" y="17.5" width="10.5" height="4.0" rx="0.75" fill="currentColor"/>
+    <rect x="16.5" y="11.0" width="3.5" height="5.0" rx="0.75" fill="currentColor"/>
+    <rect x="16.5" y="2.0" width="5.5" height="5.5" rx="1.0" fill="#0D6373"/>
+</svg>
