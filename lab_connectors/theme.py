@@ -18,8 +18,8 @@ from typing import Literal
 
 ThemeBase = Literal["light", "dark"]
 
-#: accento di marca su fondo chiaro — 5,17:1 su bianco
-ACCENT_LIGHT = "#2563EB"
+#: accento di marca su fondo chiaro — 6,81:1 su bianco (D-A, 2026-12-03)
+ACCENT_LIGHT = "#1E4FD0"
 #: accento di marca su fondo scuro — 7,43:1 su #0E1117
 ACCENT_DARK = "#60A5FA"
 

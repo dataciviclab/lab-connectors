@@ -16,7 +16,7 @@ from lab_connectors.theme import (
 @pytest.mark.pure_unit
 def test_accenti_sono_quelli_dello_standard():
     """Gli accenti corrispondono a brand.md, non a valori scelti a caso."""
-    assert ACCENT_LIGHT == "#2563EB"
+    assert ACCENT_LIGHT == "#1E4FD0"
     assert ACCENT_DARK == "#60A5FA"
     assert BACKGROUND_DARK == "#0E1117"
 
