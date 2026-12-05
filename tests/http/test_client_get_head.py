@@ -6,7 +6,10 @@ requests.Session.get / requests.Session.head (SSL fallback).
 
 from __future__ import annotations
 
+import threading
 import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import requests
@@ -377,3 +380,49 @@ def test_context_manager_calls_close(monkeypatch) -> None:
         client.get("https://example.test")
 
     assert closed == [True]
+
+
+def test_use_session_reuses_thread_session(monkeypatch) -> None:
+    """use_session=True usa Session.get e riusa la sessione nello stesso thread."""
+    calls: list[tuple[int, str]] = []
+
+    def fake_session_get(self, url, **kw):
+        calls.append((id(self), url))
+        return _FakeResponse(200, b"ok")
+
+    monkeypatch.setattr(requests.Session, "get", fake_session_get)
+    client = HttpClient(use_session=True)
+
+    assert client.get("https://example.test/a").is_ok
+    assert client.get("https://example.test/b").is_ok
+
+    assert len(calls) == 2
+    assert calls[0][0] == calls[1][0]
+
+
+def test_use_session_is_thread_local(monkeypatch) -> None:
+    """Due thread non condividono la stessa Session."""
+    records: list[tuple[int, int]] = []
+    barrier = threading.Barrier(2)
+
+    def fake_session_get(self, url, **kw):
+        records.append((threading.get_ident(), id(self)))
+        return _FakeResponse(200, b"ok")
+
+    monkeypatch.setattr(requests.Session, "get", fake_session_get)
+    client = HttpClient(use_session=True)
+
+    def call(_):
+        barrier.wait(timeout=5)
+        return client.get("https://example.test/x")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(call, range(2)))
+
+    by_thread: dict[int, set[int]] = defaultdict(set)
+    for thread_id, session_id in records:
+        by_thread[thread_id].add(session_id)
+
+    assert len(by_thread) == 2
+    assert all(len(sessions) == 1 for sessions in by_thread.values())
+    assert len({next(iter(sessions)) for sessions in by_thread.values()}) == 2
