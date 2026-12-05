@@ -33,6 +33,7 @@ result = client.post("https://example.com/api", json={"query": "..."})
 | `retry_jitter` | `0.0` | Fattore di randomizzazione (±jitter%). 0.1 = ±10%. Disabilitato di default |
 | `circuit_threshold` | `0` | Errori consecutivi per aprire il circuit breaker per-host (0 = disabilitato) |
 | `user_agent` | `DataCivicLab-HttpClient/0.1` | User-Agent per le richieste |
+| `use_session` | `False` | Se `True`, le richieste primarie usano una `requests.Session` **thread-local** (riuso connessioni per thread, sicuro con `GenericPool`/`ProbePool`). Default `False` per retrocompatibilità |
 
 ### `GenericPool` — thread pool per richieste parallele (uso interno)
 

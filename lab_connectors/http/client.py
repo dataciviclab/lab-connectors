@@ -153,6 +153,7 @@ class HttpClient:
         user_agent: str | None = None,
         retry_jitter: float = 0.0,
         circuit_threshold: int = 0,
+        use_session: bool = False,
     ):
         """Initialize HttpClient.
 
@@ -172,6 +173,11 @@ class HttpClient:
                 When open, further requests to that host return
                 ``CircuitOpenError`` immediately without a network call.
                 The circuit resets on the first success.
+            use_session: If True, primary requests use a thread-local
+                ``requests.Session`` (connection reuse per thread). Default
+                False keeps the historical ``requests.get/head/post`` path.
+                Thread-local sessions make the flag safe with GenericPool and
+                ProbePool, which share one client across threads.
 
         """
         self.timeout = timeout
@@ -189,8 +195,40 @@ class HttpClient:
         self._session = requests.Session()
         self._session.headers["User-Agent"] = self.user_agent
 
+        # Opt-in connection reuse: one session per thread (thread-safe).
+        self._use_session = use_session
+        self._local = threading.local()
+        self._sessions: list[requests.Session] = []
+        self._sessions_lock = threading.Lock()
+
+    def _thread_session(self) -> requests.Session:
+        """Return the current thread's session, creating it on first use."""
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.headers["User-Agent"] = self.user_agent
+            self._local.session = session
+            with self._sessions_lock:
+                self._sessions.append(session)
+        return session
+
+    def _fallback_session(self) -> requests.Session:
+        """Session used by SSL fallbacks: thread-local only when opt-in."""
+        return self._thread_session() if self._use_session else self._session
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        """Primary request: shared-session path when ``use_session`` is on."""
+        if self._use_session:
+            return getattr(self._thread_session(), method)(url, **kwargs)
+        return getattr(requests, method)(url, **kwargs)
+
     def close(self) -> None:
         """Close the underlying session and release connection pool resources."""
+        with self._sessions_lock:
+            sessions = list(self._sessions)
+            self._sessions.clear()
+        for session in sessions:
+            session.close()
         self._session.close()
 
     def __enter__(self) -> HttpClient:
@@ -432,7 +470,7 @@ class HttpClient:
         result = self._execute(
             "HEAD",
             url,
-            lambda u, **kw: requests.head(u, **kw),
+            lambda u, **kw: self._request("head", u, **kw),
             lambda u, exc, kw: self._head_ssl_fallback(u, exc, kw),
             max(1, self.max_retries),
             **kwargs,
@@ -454,7 +492,7 @@ class HttpClient:
         fallback_kwargs.setdefault("allow_redirects", True)
         _head_fb: Exception | None = None
         try:
-            response = self._session.head(
+            response = self._fallback_session().head(
                 url,
                 timeout=self.timeout,
                 verify=False,
@@ -503,7 +541,7 @@ class HttpClient:
         result = self._execute(
             "GET",
             url,
-            lambda u, **kw: requests.get(u, **kw),
+            lambda u, **kw: self._request("get", u, **kw),
             lambda u, exc, kw: self._get_ssl_fallback(u, exc, kw),
             max(1, self.max_retries),
             **kwargs,
@@ -522,7 +560,7 @@ class HttpClient:
         # Tentativo 1: verify=False
         _get_fb: Exception | None = None
         try:
-            response = self._session.get(
+            response = self._fallback_session().get(
                 url,
                 timeout=self.timeout,
                 verify=False,
@@ -586,7 +624,7 @@ class HttpClient:
         result = self._execute(
             "POST",
             url,
-            lambda u, **kw: requests.post(u, data=data, json=json, **kw),
+            lambda u, **kw: self._request("post", u, data=data, json=json, **kw),
             lambda u, exc, kw: self._post_ssl_fallback(u, data, json, exc, kw),
             max(1, retries),
             **kwargs,
@@ -607,7 +645,7 @@ class HttpClient:
         # Tentativo 1: verify=False
         _post_fb: Exception | None = None
         try:
-            response = self._session.post(
+            response = self._fallback_session().post(
                 url,
                 data=data,
                 json=json,
