@@ -107,14 +107,69 @@ class TestProbeUrlHeaders:
         assert result["etag"] == 'W/"v1"'
         assert result["last_modified"] == "Mon, 30 Nov 2026 10:00:00 GMT"
 
-    def test_head_404_returns_status(self, mock_client):
-        """HEAD 404 → restituisce lo status (non solleva eccezione)."""
-        resp = _FakeResponse(status_code=404, headers={}, url="https://example.com/notfound")
-        mock_client.head = lambda url, **kw: _result(response=resp)
+    def test_head_404_fallsback_to_get_range(self, mock_client):
+        """HEAD 404 non è autorevole → GET Range (portali senza HEAD)."""
+        mock_client.head = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=404, headers={})
+        )
+        range_resp = _FakeResponse(
+            status_code=200,
+            headers={"Content-Type": "text/csv", "Content-Length": "42"},
+            url="https://example.com/data.csv",
+        )
+        mock_client.get = lambda url, **kw: _result(response=range_resp)
+
+        result = probe_url_headers("https://example.com/data.csv", client=mock_client)
+        assert result["status_code"] == 200
+        assert result["method"] == "get_range"
+        assert result["content_type"] == "text/csv"
+
+    def test_head_401_fallsback_to_get_range(self, mock_client):
+        """HEAD 401 non è autorevole → GET Range (MASE: HEAD 401, GET 200)."""
+        mock_client.head = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=401, headers={})
+        )
+        range_resp = _FakeResponse(
+            status_code=200,
+            headers={"Content-Type": "text/csv"},
+            url="https://example.com/export",
+        )
+        mock_client.get = lambda url, **kw: _result(response=range_resp)
+
+        result = probe_url_headers("https://example.com/export", client=mock_client)
+        assert result["status_code"] == 200
+        assert result["method"] == "get_range"
+
+    def test_get_range_416_returns_status_without_full_download(self, mock_client):
+        """Range 416 → status restituito; il probe non scarica il file intero."""
+        mock_client.head = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=405, headers={})
+        )
+        calls = {"n": 0}
+
+        def fake_get(url, **kw):
+            calls["n"] += 1
+            return _result(response=_FakeResponse(status_code=416, headers={}, url=url))
+
+        mock_client.get = fake_get
+
+        result = probe_url_headers("https://example.com/SDMXWS/data", client=mock_client)
+        assert calls["n"] == 1, "il probe non deve fare un secondo GET pieno"
+        assert result["status_code"] == 416
+        assert result["method"] == "get_range"
+
+    def test_head_404_and_get_404_returns_404(self, mock_client):
+        """Se anche il GET dà 404, quello è il verdetto (fonte morta)."""
+        mock_client.head = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=404, headers={})
+        )
+        mock_client.get = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=404, headers={}, url=url)
+        )
 
         result = probe_url_headers("https://example.com/notfound", client=mock_client)
         assert result["status_code"] == 404
-        assert result["method"] == "head"
+        assert result["method"] == "get_range"
 
     def test_head_500_fallsback_to_get_range(self, mock_client):
         """HEAD 500 → GET Range fallback."""
