@@ -219,6 +219,8 @@ upload_string('{"key": "value"}', "dataciviclab-clean", "slug/2024/manifest.json
 Il modulo `paths` definisce i **path canonici** di tutti gli artifact su GCS del
 DataCivicLab. I pattern sono caricati da `paths.json` e coprono 2 bucket; la tabella riporta i principali.
 
+`version` è la versione del contratto: si incrementa quando una chiave viene rimossa o rinominata (v2: rimosso `catalog_manifest`). Il loader non la legge — serve ai consumer per distinguere un contratto da un altro.
+
 **Bucket:**
 
 | Costante | Valore | Uso |

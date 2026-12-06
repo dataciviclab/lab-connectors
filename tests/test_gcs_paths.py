@@ -53,7 +53,7 @@ class TestPathsContract(unittest.TestCase):
             self.assertIn(key, self.contract)
 
     def test_load_contract_version(self) -> None:
-        self.assertEqual(self.contract["version"], 1)
+        self.assertEqual(self.contract["version"], 2)
 
     def test_load_contract_idempotent(self) -> None:
         c1 = load_contract()
