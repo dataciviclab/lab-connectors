@@ -1,4 +1,4 @@
-"""Contratto di errore dei layer HTTP di gcs/manifest.
+"""Contratto di errore del layer HTTP di gcs/client.
 
 I test esistenti coprono il parsing (mockando i seam). Questi coprono il
 mapping degli errori introdotto quando i moduli sono passati a HttpClient:
@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 
 from lab_connectors.gcs import client as gcs_client
-from lab_connectors.gcs import manifest as gcs_manifest
 from lab_connectors.http import HttpResult
 from lab_connectors.testing import fake_response
 
@@ -86,26 +85,3 @@ class TestHttpHeadContract:
         _patch_client(monkeypatch, fake)
 
         assert gcs_client._http_head("https://example.test/object") is None
-
-
-class TestManifestFetchContract:
-    def test_risposta_500_ritorna_status_e_body(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = _FakeClient(HttpResult(response=fake_response(500, text="oops"), err=None))
-        _patch_client(monkeypatch, fake)
-
-        assert gcs_manifest._fetch("https://example.test/manifest.json") == (500, "oops")
-
-    def test_timeout_solleva_timeout_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        err = TimeoutError("timed out")
-        fake = _FakeClient(HttpResult(response=None, err=err))
-        _patch_client(monkeypatch, fake)
-
-        with pytest.raises(TimeoutError, match="Timeout"):
-            gcs_manifest._fetch("https://example.test/manifest.json")
-
-    def test_errore_rete_solleva_runtime_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = _FakeClient(HttpResult(response=None, err=RuntimeError("dns")))
-        _patch_client(monkeypatch, fake)
-
-        with pytest.raises(RuntimeError, match="non raggiungibile"):
-            gcs_manifest._fetch("https://example.test/manifest.json")

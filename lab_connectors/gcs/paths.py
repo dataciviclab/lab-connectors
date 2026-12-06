@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import re
 import threading
-import warnings
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
@@ -68,7 +67,7 @@ def get_bucket(bucket_key: str) -> str:
 def resolve(pattern_key: str, *, prefix: str = "", **kwargs: Any) -> str:
     """Risolve un pattern in path relativo al bucket root.
 
-    I pattern senza placeholder (es. ``catalog_manifest``) non richiedono kwargs.
+    I pattern senza placeholder (es. ``catalog_signals``) non richiedono kwargs.
     Quelli con placeholder (es. ``clean_parquet``) richiedono ``slug``, ``year`` ecc.
 
     Args:
@@ -366,21 +365,6 @@ def pipeline_run(slug: str, year: int | str, *, prefix: str = "") -> str:
     return resolve("pipeline_run", prefix=prefix, slug=slug, year=str(year))
 
 
-def catalog_manifest() -> str:
-    """Path ``catalog/manifest.json``.
-
-    .. deprecated::
-        L'artifact non è più aggiornato (ultimo: 2026-08-05): i consumer usano
-        i ``registry.json`` dei repo.
-    """
-    warnings.warn(
-        "catalog/manifest.json è deprecato: usa i registry.json dei repo.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return resolve("catalog_manifest")
-
-
 def mart_parquet(slug: str, year: int | str, table: str, *, prefix: str = "") -> str:
     """Path ``{prefix}{slug}/{year}/{table}.parquet`` nel bucket MART.
 
@@ -400,7 +384,6 @@ def mart_parquet(slug: str, year: int | str, table: str, *, prefix: str = "") ->
 __all__ = [
     "CLEAN_BUCKET",
     "MART_BUCKET",
-    "catalog_manifest",
     "clear_glob_cache",
     "expand_glob",
     "get_bucket",

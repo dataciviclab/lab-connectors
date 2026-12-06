@@ -12,11 +12,9 @@ from lab_connectors.gcs.client import (
     upload_file,
     upload_string,
 )
-from lab_connectors.gcs.manifest import read_manifest
 from lab_connectors.gcs.paths import (
     CLEAN_BUCKET,
     MART_BUCKET,
-    catalog_manifest,
     clear_glob_cache,
     expand_glob,
     get_bucket,
@@ -37,12 +35,9 @@ __all__ = [
     "object_exists",
     "upload_file",
     "upload_string",
-    # Manifest
-    "read_manifest",
     # Path contract
     "CLEAN_BUCKET",
     "MART_BUCKET",
-    "catalog_manifest",
     "clear_glob_cache",
     "expand_glob",
     "get_bucket",

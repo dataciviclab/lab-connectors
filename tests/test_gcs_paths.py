@@ -5,7 +5,7 @@ Copre:
 - Accesso bucket (get_bucket)
 - Risoluzione pattern (resolve, con/senza parametri, wildcard, errori)
 - URL composition (gs_url, https_url)
-- Convenience functions (pipeline_run, catalog_manifest)
+- Convenience functions (pipeline_run, mart_parquet)
 - Costanti (CLEAN_BUCKET, MART_BUCKET)
 """
 
@@ -21,7 +21,6 @@ import pytest
 from lab_connectors.gcs.paths import (
     CLEAN_BUCKET,
     MART_BUCKET,
-    catalog_manifest,
     get_bucket,
     glob_to_regex,
     gs_url,
@@ -54,7 +53,7 @@ class TestPathsContract(unittest.TestCase):
             self.assertIn(key, self.contract)
 
     def test_load_contract_version(self) -> None:
-        self.assertEqual(self.contract["version"], 1)
+        self.assertEqual(self.contract["version"], 2)
 
     def test_load_contract_idempotent(self) -> None:
         c1 = load_contract()
@@ -92,7 +91,6 @@ class TestPathsContract(unittest.TestCase):
         required = [
             "clean_parquet",
             "pipeline_run",
-            "catalog_manifest",
             "catalog_signals",
             "catalog_inventory_latest",
             "catalog_inventory_report",
@@ -117,10 +115,6 @@ class TestPathsContract(unittest.TestCase):
     def test_resolve_pipeline_run(self) -> None:
         result = resolve("pipeline_run", slug="demo", year=2024)
         self.assertEqual(result, "demo/2024/pipeline_run.json")
-
-    def test_resolve_catalog_manifest_no_params(self) -> None:
-        result = resolve("catalog_manifest")
-        self.assertEqual(result, "catalog/manifest.json")
 
     def test_resolve_catalog_signals_no_params(self) -> None:
         result = resolve("catalog_signals")
@@ -187,7 +181,7 @@ class TestPathsContract(unittest.TestCase):
 
     def test_gs_url_invalid_bucket_raises(self) -> None:
         with self.assertRaises(KeyError):
-            gs_url("nonexistent", "catalog_manifest")
+            gs_url("nonexistent", "clean_parquet", slug="x", year=1)
 
     # ── https_url ────────────────────────────────────────────────────────────
 
@@ -219,20 +213,10 @@ class TestPathsContract(unittest.TestCase):
         result = pipeline_run("demo", 2024)
         self.assertEqual(result, "demo/2024/pipeline_run.json")
 
-    def test_catalog_manifest_convenience(self) -> None:
-        result = catalog_manifest()
-        self.assertEqual(result, "catalog/manifest.json")
-
     def test_pipeline_run_matches_resolve(self) -> None:
         self.assertEqual(
             pipeline_run("demo", 2024),
             resolve("pipeline_run", slug="demo", year=2024),
-        )
-
-    def test_catalog_manifest_matches_resolve(self) -> None:
-        self.assertEqual(
-            catalog_manifest(),
-            resolve("catalog_manifest"),
         )
 
     # ── mart_parquet ──────────────────────────────────────────────────────────
@@ -294,7 +278,7 @@ class TestPathsContract(unittest.TestCase):
         )
 
         self.assertEqual(CB, "dataciviclab-clean")
-        self.assertEqual(RSLV("catalog_manifest"), "catalog/manifest.json")
+        self.assertEqual(RSLV("catalog_signals"), "catalog/catalog_signals.json")
 
 
 # ── parse_gs_url ────────────────────────────────────────────────────────────
