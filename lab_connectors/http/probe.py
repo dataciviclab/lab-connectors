@@ -44,8 +44,12 @@ def probe_url_headers(
     """HEAD + GET Range fallback. Ritorna header info + reachability.
 
     Usa HttpClient con un solo livello di retry (quello di HttpClient,
-    non un loop aggiuntivo). Se il server non supporta HEAD, ripiega su
+    non un loop aggiuntivo). La HEAD è considerata autorevole solo su
+    2xx/3xx: un 401/403/404/405 non dice che la fonte è irraggiungibile
+    (molti portali PA non implementano HEAD), quindi si ripiega su
     GET con Range: bytes=0-0 (streaming, non scarica l'intero file).
+    Un 416 sul Range viene restituito così com'è: il probe non scarica il
+    file intero (il fetch vero, se serve, lo fa ``fetch_content``).
 
     Args:
         url: URL da probe.
@@ -91,49 +95,43 @@ def probe_url_headers(
             "method": method,
         }
 
-    # Tentativo HEAD
-    head_result = client.head(url)
-    if (
-        head_result.is_ok
-        and head_result.response is not None
-        and head_result.response.status_code < 500
-    ):
-        resp = head_result.response
-        ct_len = _header(resp.headers, "Content-Length")
-        return _build(
-            status_code=resp.status_code,
-            content_type=_header(resp.headers, "Content-Type"),
-            content_disposition=_header(resp.headers, "Content-Disposition"),
-            content_length=int(ct_len) if ct_len and ct_len.isdigit() else None,
-            final_url=resp.url,
-            method="head",
-            headers=resp.headers,
-        )
-
-    # HEAD fallito → GET con Range: bytes=0-0 (stream=True)
-    range_result = client.get(url, headers={"Range": "bytes=0-0"}, stream=True)
-    if range_result.is_ok and range_result.response is not None:
-        resp = range_result.response
+    def _from_response(resp: Any, method: str) -> dict[str, Any]:
         if resp.status_code == 206:
             cr = _header(resp.headers, "Content-Range") or ""
-            file_size = (
-                int(cr.split("/")[-1].strip())
-                if cr and "/" in cr and cr.split("/")[-1].strip().isdigit()
-                else None
-            )
+            tail = cr.split("/")[-1].strip() if "/" in cr else ""
+            file_size = int(tail) if tail.isdigit() else None
         else:
             ct_len = _header(resp.headers, "Content-Length")
             file_size = int(ct_len) if ct_len and ct_len.isdigit() else None
-        getattr(resp, "close", lambda: None)()
         return _build(
             status_code=resp.status_code,
             content_type=_header(resp.headers, "Content-Type"),
             content_disposition=_header(resp.headers, "Content-Disposition"),
             content_length=file_size,
             final_url=resp.url,
-            method="get_range",
+            method=method,
             headers=resp.headers,
         )
+
+    # Tentativo HEAD: autorevole solo se la fonte risponde 2xx/3xx.
+    head_result = client.head(url)
+    if (
+        head_result.is_ok
+        and head_result.response is not None
+        and head_result.response.status_code < 400
+    ):
+        return _from_response(head_result.response, "head")
+
+    # HEAD non conclusiva → GET con Range: bytes=0-0 (stream=True)
+    range_result = client.get(url, headers={"Range": "bytes=0-0"}, stream=True)
+    if range_result.is_ok and range_result.response is not None:
+        resp = range_result.response
+        try:
+            # 416 (endpoint che rifiuta Range) non è un errore del probe:
+            # si restituisce lo status, senza scaricare il file intero.
+            return _from_response(resp, "get_range")
+        finally:
+            getattr(resp, "close", lambda: None)()
 
     # HTTP → HTTPS fallback (per URL senz'ansa che puntano a server HTTPS)
     if url.startswith("http://"):
