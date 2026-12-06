@@ -5,10 +5,9 @@ Questo test fa una chiamata HTTP GET reale a un artifact pubblico del Lab
 verificare che ``HttpClient`` funzioni end-to-end con la rete reale —
 DNS, TLS, response parsing, timeout.
 
-Nota: il target è volutamente un artifact **vivo e piccolo**. Il
-``gcs_manifest.json`` è in dismissione (sostituito dai ``registry.json`` dei
-repo) e ``catalog/manifest.json`` è fermo dal 2026-08-05: nessuno dei due è
-un buon candidato per uno smoke test.
+Nota: il target è volutamente un artifact **vivo e piccolo**. Gli inventari
+aggregati dismessi (``gcs_manifest.json``, ``catalog/manifest.json``) non sono
+buoni candidati per uno smoke test.
 
 Il test è **skippato di default** (usa ``SMOKE_TESTS=1`` per abilitarlo)
 ed è pensato per essere eseguito su schedule (settimanale) o on-demand.

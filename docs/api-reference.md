@@ -217,7 +217,7 @@ upload_string('{"key": "value"}', "dataciviclab-clean", "slug/2024/manifest.json
 ### Path contract GCS (`lab_connectors.gcs.paths`)
 
 Il modulo `paths` definisce i **path canonici** di tutti gli artifact su GCS del
-DataCivicLab. I pattern sono caricati da `paths.json` e coprono 2 bucket e 8 pattern.
+DataCivicLab. I pattern sono caricati da `paths.json` e coprono 2 bucket; la tabella riporta i principali.
 
 **Bucket:**
 
@@ -232,7 +232,6 @@ DataCivicLab. I pattern sono caricati da `paths.json` e coprono 2 bucket e 8 pat
 |---|---|---|
 | `clean_parquet` | `{slug}/{year}/{slug}_{year}_clean.parquet` | slug, year |
 | `pipeline_run` | `{slug}/{year}/pipeline_run.json` | slug, year |
-| `catalog_manifest` | `catalog/manifest.json` | — |
 | `catalog_signals` | `catalog/catalog_signals.json` | — |
 | `catalog_inventory_latest` | `catalog_inventory/catalog_inventory_latest.parquet` | — |
 | `catalog_inventory_report` | `catalog_inventory/catalog_inventory_report.json` | — |
@@ -244,7 +243,7 @@ from lab_connectors.gcs.paths import (
     CLEAN_BUCKET, MART_BUCKET,
     resolve, gs_url, https_url,
     parse_gs_url, glob_to_regex,
-    pipeline_run, catalog_manifest, mart_parquet,
+    pipeline_run, mart_parquet,
 )
 
 # Risolvere path relativi
@@ -268,7 +267,6 @@ bool(re.match(rx, "slug/2024/data.parquet"))  # True
 
 # Convenience function — restituiscono path relativo (str)
 run = pipeline_run(slug="ispra_ru_base", year=2024)
-manifest = catalog_manifest()
 parquet = mart_parquet(slug="demo", year=2024, table="summary")
 ```
 
