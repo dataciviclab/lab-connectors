@@ -6,7 +6,7 @@ Determina il tipo di risorsa da URL e header HTTP senza effettuare chiamate di r
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 # Estensioni candidate per file dati
 CANDIDATE_EXTENSIONS = (".csv", ".xlsx", ".xls", ".zip", ".json", ".parquet", ".geojson")
@@ -81,7 +81,16 @@ def resolve_preview_kind(
         if ext in PREVIEW_KINDS:
             return ext.upper()
 
-    # 3. Da Content-Type
+    # 3. Da query param `format` (API senza estensione/MIME utile).
+    # Es. SDMX `?format=csv`: la HEAD/Range può rispondere 416 con
+    # `Content-Type: text/plain`, quindi il MIME non basta.
+    fmt_param = (parse_qs(parsed.query).get("format") or [None])[0]
+    if fmt_param:
+        value = fmt_param.strip().lower()
+        if value in PREVIEW_KINDS:
+            return value.upper()
+
+    # 4. Da Content-Type
     if content_type:
         ct_lower = content_type.lower()
         if "tab-separated" in ct_lower or ct_lower in ("text/tsv", "application/tsv"):
