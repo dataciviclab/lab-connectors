@@ -64,7 +64,8 @@ def resolve_preview_kind(
 ) -> str | None:
     """Determina il formato preview (csv, json, xlsx, xls, tsv) da URL/headers.
 
-    Ordine: estensione URL → Content-Disposition filename → Content-Type.
+    Ordine: estensione URL → Content-Disposition filename → query ``format``
+    (solo se il Content-Type non è HTML) → Content-Type.
     """
     # 1. Da estensione URL
     parsed = urlparse(url)
@@ -80,6 +81,11 @@ def resolve_preview_kind(
         ext = fn.rsplit(".", 1)[-1].lower()
         if ext in PREVIEW_KINDS:
             return ext.upper()
+
+    # Una pagina HTML non è un dato, anche se l'URL porta `?format=csv`
+    # (portali che rispondono con la home/errore invece del file).
+    if is_html_content(content_type):
+        return None
 
     # 3. Da query param `format` (API senza estensione/MIME utile).
     # Es. SDMX `?format=csv`: la HEAD/Range può rispondere 416 con
