@@ -6,7 +6,7 @@ Determina il tipo di risorsa da URL e header HTTP senza effettuare chiamate di r
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 # Estensioni candidate per file dati
 CANDIDATE_EXTENSIONS = (".csv", ".xlsx", ".xls", ".zip", ".json", ".parquet", ".geojson")
@@ -64,7 +64,8 @@ def resolve_preview_kind(
 ) -> str | None:
     """Determina il formato preview (csv, json, xlsx, xls, tsv) da URL/headers.
 
-    Ordine: estensione URL → Content-Disposition filename → Content-Type.
+    Ordine: estensione URL → Content-Disposition filename → query ``format``
+    (solo se il Content-Type non è HTML) → Content-Type.
     """
     # 1. Da estensione URL
     parsed = urlparse(url)
@@ -81,7 +82,22 @@ def resolve_preview_kind(
         if ext in PREVIEW_KINDS:
             return ext.upper()
 
-    # 3. Da Content-Type
+    # Una pagina HTML non è un dato, anche se l'URL porta `?format=csv`
+    # (portali che rispondono con la home/errore invece del file).
+    if is_html_content(content_type):
+        return None
+
+    # 3. Da query param `format` (API senza estensione/MIME utile).
+    # Es. SDMX `?format=csv`: la HEAD/Range può rispondere 416 con
+    # `Content-Type: text/plain`, quindi il MIME non basta.
+    fmt_values = parse_qs(parsed.query).get("format")
+    fmt_param = fmt_values[0] if fmt_values else None
+    if fmt_param:
+        value = fmt_param.strip().lower()
+        if value in PREVIEW_KINDS:
+            return value.upper()
+
+    # 4. Da Content-Type
     if content_type:
         ct_lower = content_type.lower()
         if "tab-separated" in ct_lower or ct_lower in ("text/tsv", "application/tsv"):

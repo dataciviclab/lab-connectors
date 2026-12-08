@@ -85,6 +85,22 @@ class TestResolvePreviewKind:
         assert resolve_preview_kind("https://ex.it/api", content_type="application/json") == "JSON"
 
     @pytest.mark.pure_unit
+    def test_from_query_format(self):
+        """API con `?format=`: il MIME può essere inutile (es. 416 text/plain)."""
+        url = "https://ex.it/SDMXWS/rest/data/72_1028/ALL/?format=csv"
+        assert resolve_preview_kind(url, content_type="text/plain") == "CSV"
+        assert resolve_preview_kind("https://ex.it/api?format=TSV") == "TSV"
+        assert resolve_preview_kind("https://ex.it/api?format=json") == "JSON"
+        assert resolve_preview_kind("https://ex.it/api?format=pdf") is None
+
+    @pytest.mark.pure_unit
+    def test_query_format_does_not_override_html(self):
+        """Una pagina HTML non diventa CSV solo perché ha ?format=csv."""
+        assert (
+            resolve_preview_kind("https://ex.it/page?format=csv", content_type="text/html") is None
+        )
+
+    @pytest.mark.pure_unit
     def test_priority_url_over_headers(self):
         """URL extension vince su headers."""
         result = resolve_preview_kind(
