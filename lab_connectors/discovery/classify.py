@@ -84,7 +84,8 @@ def resolve_preview_kind(
     # 3. Da query param `format` (API senza estensione/MIME utile).
     # Es. SDMX `?format=csv`: la HEAD/Range può rispondere 416 con
     # `Content-Type: text/plain`, quindi il MIME non basta.
-    fmt_param = (parse_qs(parsed.query).get("format") or [None])[0]
+    fmt_values = parse_qs(parsed.query).get("format")
+    fmt_param = fmt_values[0] if fmt_values else None
     if fmt_param:
         value = fmt_param.strip().lower()
         if value in PREVIEW_KINDS:
