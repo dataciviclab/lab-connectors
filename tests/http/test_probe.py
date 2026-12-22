@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from lab_connectors.http import HttpClient
-from lab_connectors.http.probe import probe_url_headers
+from lab_connectors.http.probe import classify_probe_error, probe_url_headers
 from lab_connectors.http.types import HttpResult
 
 from ..conftest import _FakeResponse
@@ -242,12 +242,62 @@ class TestProbeUrlHeaders:
         assert result["status_code"] in (200, 301, 302)
 
     def test_all_fail_raises_error(self, mock_client):
-        """Tutti i tentativi falliscono con errore di connessione → RuntimeError."""
-        mock_client.head = lambda url, **kw: _result(err=ConnectionError("timeout"))
-        mock_client.get = lambda url, **kw: _result(err=ConnectionError("timeout"))
+        """Tutti i tentativi falliscono: RuntimeError con causa originale."""
+        head_err = ConnectionError("timeout")
+        get_err = ConnectionError("timeout")
+        mock_client.head = lambda url, **kw: _result(err=head_err)
+        mock_client.get = lambda url, **kw: _result(err=get_err)
 
-        with pytest.raises(RuntimeError, match="HEAD failed for"):
+        with pytest.raises(RuntimeError, match="HEAD failed for") as exc_info:
             probe_url_headers("https://example.com/data", client=mock_client)
+        assert exc_info.value.__cause__ is get_err
+
+    def test_get_range_does_not_consume_body_and_closes(self, mock_client):
+        """Il fallback GET Range legge solo gli header e chiude la risposta."""
+
+        class NoBodyResponse:
+            status_code = 200
+            headers = {"ETag": '"abc"', "Content-Type": "text/csv"}
+            url = "https://example.com/data.csv"
+            closed = False
+
+            @property
+            def content(self) -> bytes:
+                raise AssertionError("il body non deve essere letto")
+
+            def close(self) -> None:
+                self.closed = True
+
+        resp = NoBodyResponse()
+        mock_client.head = lambda url, **kw: _result(
+            response=_FakeResponse(status_code=404, headers={})
+        )
+        mock_client.get = lambda url, **kw: _result(response=resp)
+
+        result = probe_url_headers("https://example.com/data.csv", client=mock_client)
+        assert result["status_code"] == 200
+        assert result["etag"] == '"abc"'
+        assert result["method"] == "get_range"
+        assert resp.closed is True
+
+    def test_classify_probe_error(self):
+        """Causa normalizzata per i consumer (rete vs fonte)."""
+        from requests.exceptions import ConnectionError as RequestsConnectionError
+        from requests.exceptions import SSLError, Timeout
+
+        from lab_connectors.http.types import CircuitOpenError, HttpFallbackError
+
+        assert classify_probe_error(Timeout("slow")) == "timeout"
+        assert classify_probe_error(SSLError("cert")) == "tls"
+        assert classify_probe_error(RequestsConnectionError("Name or service not known")) == "dns"
+        assert classify_probe_error(RequestsConnectionError("reset by peer")) == "connection"
+        assert classify_probe_error(CircuitOpenError("open")) == "circuit_open"
+        assert (
+            classify_probe_error(HttpFallbackError(SSLError("a"), RequestsConnectionError("b")))
+            == "tls"
+        )
+        assert classify_probe_error(RuntimeError("x")) == "other"
+        assert classify_probe_error(None) == "unknown"
 
     def test_no_content_length(self, mock_client):
         """HEAD senza Content-Length → content_length=None."""
