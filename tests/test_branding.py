@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lab_connectors.theme import ACCENT_DARK, ACCENT_LIGHT
+
 
 def _brand_dir():
     return resources.files("lab_connectors").joinpath("assets", "brand")
@@ -32,6 +34,27 @@ def test_asset_coerenti_col_manifest():
     for name, meta in manifest["files"].items():
         digest = hashlib.sha256(_brand_dir().joinpath(name).read_bytes()).hexdigest()
         assert digest == meta["sha256"], f"{name} diverge dal manifest: risincronizzare da lab-ops"
+
+
+@pytest.mark.pure_unit
+@pytest.mark.parametrize(
+    ("name", "accent"),
+    [
+        ("symbol.svg", ACCENT_LIGHT),
+        ("favicon.svg", ACCENT_LIGHT),
+        ("symbol-on-dark.svg", ACCENT_DARK),
+        ("favicon-dark.svg", ACCENT_DARK),
+    ],
+)
+def test_accento_coerente_col_tema(name, accent):
+    """Il modulo d'accento ha il colore del tema.
+
+    Il confronto col manifest non basta: se copie e manifest sono superati
+    insieme, gli hash coincidono lo stesso.
+    """
+    root = ET.fromstring(_brand_dir().joinpath(name).read_text())
+    fills = {el.get("fill") for el in root.iter() if el.get("fill", "").startswith("#")}
+    assert accent in fills, f"{name}: accento {accent} assente, trovati {sorted(fills)}"
 
 
 @pytest.mark.pure_unit
