@@ -21,8 +21,8 @@ def classify_probe_error(exc: BaseException | None) -> str:
     """Causa leggibile di un errore di probe (rete vs fonte).
 
     Valori: ``timeout``, ``tls``, ``dns``, ``connection``, ``circuit_open``,
-    ``other``. Serve ai consumer per non confondere un errore di rete con una
-    fonte irraggiungibile o un 404.
+    ``other``, ``unknown`` (quando ``exc`` è ``None``). Serve ai consumer per
+    non confondere un errore di rete con una fonte irraggiungibile o un 404.
     """
     if exc is None:
         return "unknown"
