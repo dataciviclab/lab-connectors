@@ -3,19 +3,19 @@
   "canonical": "infra/lab-ops/standards/assets/logo",
   "files": {
     "symbol.svg": {
-      "sha256": "1c85ac6a3f2f5e6549c10b33ec4b5e242e75348016645df4990edc023b46679e",
+      "sha256": "97e2f6f66a1b8993c08c88ba4226df8d874291be8ee42c784e5577a7f76062a5",
       "source": "infra/lab-ops/standards/assets/logo/symbol.svg"
     },
     "symbol-on-dark.svg": {
-      "sha256": "613a9661a28bc1dffaa051195024f42278126294dc7992dd814f9b3ddcaebc77",
+      "sha256": "a7c28aa3c19d44b7de44bcf3c6ee161d019005cc170a5813df2799b90a5daaf3",
       "source": "infra/lab-ops/standards/assets/logo/symbol-on-dark.svg"
     },
     "favicon.svg": {
-      "sha256": "71c7c561f718da87fab3c7ca8afffb7cdf3f546fe383424a9618eade5895dc69",
+      "sha256": "298408d98e6e0cedc45574d6889f55245280457810a39cdfb88b98380841ddfe",
       "source": "infra/lab-ops/standards/assets/logo/favicon.svg"
     },
     "favicon-dark.svg": {
-      "sha256": "613a9661a28bc1dffaa051195024f42278126294dc7992dd814f9b3ddcaebc77",
+      "sha256": "a7c28aa3c19d44b7de44bcf3c6ee161d019005cc170a5813df2799b90a5daaf3",
       "source": "infra/lab-ops/standards/assets/logo/favicon-dark.svg"
     }
   }
