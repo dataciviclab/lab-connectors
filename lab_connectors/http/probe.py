@@ -8,10 +8,49 @@ from __future__ import annotations
 
 from typing import Any
 
+import requests
+
 from lab_connectors.http import HttpClient
+from lab_connectors.http.types import CircuitOpenError, HttpFallbackError
 
 PROBE_TIMEOUT = 30
 """Timeout di default per probe leggeri (HEAD/GET Range)."""
+
+
+def classify_probe_error(exc: BaseException | None) -> str:
+    """Causa leggibile di un errore di probe (rete vs fonte).
+
+    Valori: ``timeout``, ``tls``, ``dns``, ``connection``, ``circuit_open``,
+    ``other``, ``unknown`` (quando ``exc`` è ``None``). Serve ai consumer per
+    non confondere un errore di rete con una fonte irraggiungibile o un 404.
+    """
+    if exc is None:
+        return "unknown"
+    if isinstance(exc, CircuitOpenError):
+        return "circuit_open"
+    if isinstance(exc, HttpFallbackError):
+        errors = (exc.primary_error, exc.fallback_error)
+        if any(isinstance(e, requests.exceptions.SSLError) for e in errors):
+            return "tls"
+        return classify_probe_error(exc.fallback_error)
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "timeout"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "tls"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        text = str(exc).lower()
+        if any(
+            marker in text
+            for marker in (
+                "nameresolution",
+                "name or service not known",
+                "nodename nor servname",
+                "temporary failure in name resolution",
+            )
+        ):
+            return "dns"
+        return "connection"
+    return "other"
 
 
 def _header(headers: Any, name: str) -> str | None:
@@ -66,7 +105,8 @@ def probe_url_headers(
         decidono se il contenuto è cambiato senza scaricarlo.
 
     Raises:
-        RuntimeError: se HEAD + GET Range falliscono tutti.
+        RuntimeError: se HEAD + GET Range falliscono tutti; l'eccezione
+            originale resta in ``__cause__`` (per ``classify_probe_error``).
 
     """
     client = client or HttpClient(timeout=timeout, user_agent=user_agent, max_retries=2)
@@ -141,4 +181,7 @@ def probe_url_headers(
             https_url, timeout=timeout, user_agent=user_agent, client=fb_client
         )
 
+    cause = range_result.err or head_result.err
+    if cause is not None:
+        raise RuntimeError(f"HEAD failed for {url}") from cause
     raise RuntimeError(f"HEAD failed for {url}")
