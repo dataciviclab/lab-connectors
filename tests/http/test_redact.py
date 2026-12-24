@@ -9,7 +9,7 @@ import requests
 
 from lab_connectors.http import HttpClient, download, redact_exception, redact_url, redact_urls
 from lab_connectors.http.probe import probe_url_headers
-from lab_connectors.http.types import HttpResult
+from lab_connectors.http.types import HttpFallbackError, HttpResult
 
 pytestmark = [pytest.mark.contract, pytest.mark.policy]
 
@@ -153,3 +153,23 @@ def test_log_client_non_espone_firma(caplog: pytest.LogCaptureFixture) -> None:
     assert result.err is not None
     assert "supersecret" not in caplog.text
     assert "X-Goog-Signature" not in caplog.text
+
+
+def test_http_fallback_error_sanifica_eccezioni_annidate() -> None:
+    leak = "url: /b?X-Goog-Signature=TOPSECRET"
+    primary = requests.exceptions.SSLError(f"primary {leak}")
+    fallback = requests.exceptions.ConnectionError(f"fallback {leak}")
+    err = HttpFallbackError(primary_error=primary, fallback_error=fallback)
+
+    assert "TOPSECRET" not in str(err)
+    assert "TOPSECRET" not in repr(err)
+    assert "TOPSECRET" not in str(err.primary_error)
+    assert "TOPSECRET" not in str(err.fallback_error)
+    assert isinstance(err.primary_error, requests.exceptions.SSLError)
+    assert isinstance(err.fallback_error, requests.exceptions.ConnectionError)
+
+    result = HttpResult(response=None, err=err)
+    assert "TOPSECRET" not in str(result.err)
+    assert "TOPSECRET" not in repr(result.err)
+    assert "TOPSECRET" not in repr(result.err.primary_error)
+    assert "TOPSECRET" not in repr(result.err.fallback_error)

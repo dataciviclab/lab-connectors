@@ -53,6 +53,11 @@ class HttpFallbackError(Exception):
     primary_error: Exception
     fallback_error: Exception
 
+    def __post_init__(self) -> None:
+        """Redige ricorsivamente gli URL firmati nelle eccezioni annidate."""
+        self.primary_error = redact_exception(self.primary_error)
+        self.fallback_error = redact_exception(self.fallback_error)
+
     def __str__(self) -> str:
         return (
             f"primary failed with {self.primary_error.__class__.__name__}; "
