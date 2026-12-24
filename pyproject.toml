@@ -101,7 +101,15 @@ module = "pandas"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["google.cloud", "google.cloud.*"]
+module = [
+    "google",
+    "google.cloud",
+    "google.cloud.*",
+    "google.auth",
+    "google.auth.*",
+    "google.oauth2",
+    "google.oauth2.*",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

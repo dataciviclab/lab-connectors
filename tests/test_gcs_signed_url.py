@@ -100,6 +100,7 @@ def test_clean_url_firma_clean_e_lascia_pubblico_mart(monkeypatch) -> None:
 
 
 @pytest.mark.gcs
+@pytest.mark.contract
 @pytest.mark.skipif(
     not os.environ.get("DCL_GCS_POC_URI") or not os.environ.get("DCL_GCS_SIGNER"),
     reason="serve DCL_GCS_POC_URI + DCL_GCS_SIGNER (bucket PoC)",
