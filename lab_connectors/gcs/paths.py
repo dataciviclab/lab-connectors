@@ -17,12 +17,24 @@ Usage::
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+# ---------------------------------------------------------------------------
+# URL firmati GCS (bucket privati)
+# ---------------------------------------------------------------------------
+
+DEFAULT_SIGNED_URL_TTL: int = 600
+MAX_SIGNED_URL_TTL: int = 604800  # limite V4 (7 giorni)
+SIGNER_ENV_VAR: str = "DCL_GCS_SIGNER"
+SIGNED_URL_TTL_ENV_VAR: str = "DCL_GCS_SIGNED_URL_TTL"
+_SOURCE_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
+_TARGET_SCOPE = "https://www.googleapis.com/auth/devstorage.read_only"
 
 # ---------------------------------------------------------------------------
 # Caricamento contratto (lazy, thread-safe)
@@ -191,6 +203,142 @@ def parse_gs_url(url: str) -> tuple[str, str]:
 CLEAN_BUCKET: str = get_bucket("clean")
 MART_BUCKET: str = get_bucket("mart")
 
+
+# ---------------------------------------------------------------------------
+# Signed URL V4 (bucket privati)
+# ---------------------------------------------------------------------------
+
+
+def _signer_name(signer: str | None) -> str:
+    name = (signer or os.environ.get(SIGNER_ENV_VAR) or "").strip()
+    if not name:
+        raise ValueError(
+            f"signed_url: signer mancante; passa signer=... o imposta {SIGNER_ENV_VAR}"
+        )
+    return name
+
+
+def _signed_url_ttl(ttl: int | None) -> int:
+    raw: Any = ttl
+    if raw is None:
+        raw = os.environ.get(SIGNED_URL_TTL_ENV_VAR) or DEFAULT_SIGNED_URL_TTL
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"TTL URL firmato non valido: {raw!r}") from exc
+    if not 1 <= seconds <= MAX_SIGNED_URL_TTL:
+        raise ValueError(f"TTL URL firmato fuori range 1..{MAX_SIGNED_URL_TTL} secondi: {seconds}")
+    return seconds
+
+
+def _default_signing_credentials(signer: str) -> Any:
+    """ADC (locale o WIF) → ``ImpersonatedCredentials`` sulla SA signer."""
+    try:
+        import google.auth
+        from google.auth import impersonated_credentials
+    except ImportError as exc:  # pragma: no cover - dipende dall'extra gcs
+        raise RuntimeError(
+            "signed_url richiede l'extra gcs di lab-connectors (google-cloud-storage)"
+        ) from exc
+    try:
+        source, _ = google.auth.default(scopes=list(_SOURCE_SCOPES))
+    except Exception as exc:  # messaggio contestuale all'operazione
+        raise RuntimeError(f"signed_url: ADC non disponibile: {exc}") from exc
+    return impersonated_credentials.Credentials(
+        source_credentials=source,
+        target_principal=signer,
+        target_scopes=[_TARGET_SCOPE],
+        lifetime=900,
+    )
+
+
+def _generate_signed_url_v4(
+    uri: str,
+    *,
+    ttl: int,
+    signer: str,
+    credentials: Any | None = None,
+) -> str:
+    try:
+        from google.cloud import storage
+    except ImportError as exc:  # pragma: no cover - dipende dall'extra gcs
+        raise RuntimeError(
+            "signed_url richiede l'extra gcs di lab-connectors (google-cloud-storage)"
+        ) from exc
+    creds = credentials if credentials is not None else _default_signing_credentials(signer)
+    bucket_name, key = parse_gs_url(uri)
+    if not bucket_name or not key:
+        raise ValueError(f"signed_url: URI gs:// incompleto: {uri}")
+    client = storage.Client(credentials=creds)
+    blob = client.bucket(bucket_name).blob(key)
+    return str(blob.generate_signed_url(version="v4", expiration=ttl, method="GET"))
+
+
+def signed_url(
+    uri: str,
+    *,
+    ttl: int | None = None,
+    signer: str | None = None,
+    credentials: Any | None = None,
+) -> str:
+    """URL HTTPS V4 firmato per un oggetto GCS privato.
+
+    La firma avviene via IAM Credentials ``signBlob`` usando l'ADC (utente
+    locale o credenziale WIF) e impersonando la ``signer`` SA. Non usa chiavi
+    statiche. ``ttl`` è in secondi (default: ``DCL_GCS_SIGNED_URL_TTL`` oppure
+    ``DEFAULT_SIGNED_URL_TTL``; massimo V4: 7 giorni).
+
+    Args:
+        uri: URI ``gs://bucket/key`` (niente glob).
+        ttl: Durata in secondi; se ``None`` legge l'ambiente o il default.
+        signer: Email SA che firma; se ``None`` legge ``DCL_GCS_SIGNER``.
+        credentials: Credenziali ``Signing`` opzionali (test/integrazione).
+
+    Returns:
+        URL HTTPS firmato leggibile da DuckDB.
+
+    Raises:
+        ValueError: URI non valido, glob, signer/TTL mancante o fuori range.
+        RuntimeError: extra ``gcs`` assente o ADC non disponibile.
+
+    """
+    bucket, key = parse_gs_url(uri)
+    if not bucket or not key:
+        raise ValueError(f"signed_url: URI gs:// incompleto: {uri}")
+    if "*" in key:
+        raise ValueError(f"signed_url: non supporta glob, espandi prima: {uri}")
+    return _generate_signed_url_v4(
+        uri,
+        ttl=_signed_url_ttl(ttl),
+        signer=_signer_name(signer),
+        credentials=credentials,
+    )
+
+
+def clean_url(
+    uri: str,
+    *,
+    ttl: int | None = None,
+    signer: str | None = None,
+    credentials: Any | None = None,
+) -> str:
+    """URL per un oggetto: firmato se CLEAN, pubblico se MART.
+
+    ``clean`` non è più leggibile in anonimo: un file singolo richiede un URL
+    V4 firmato (``signed_url``). ``mart`` resta pubblico e non viene firmato.
+    Bucket diversi da clean/mart sollevano ``ValueError`` (per il bucket di
+    prova usare ``signed_url`` direttamente).
+    """
+    bucket, _ = parse_gs_url(uri)
+    if bucket == MART_BUCKET:
+        return public_url(uri)
+    if bucket == CLEAN_BUCKET:
+        return signed_url(uri, ttl=ttl, signer=signer, credentials=credentials)
+    raise ValueError(
+        f"clean_url: bucket non gestito {bucket!r} (attesi {CLEAN_BUCKET!r} o {MART_BUCKET!r})"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Glob pattern → regex
 # ---------------------------------------------------------------------------
@@ -261,12 +409,13 @@ def glob_to_regex(pattern: str) -> str:
 
 
 @lru_cache(maxsize=128)
-def _expand_glob_cached(uri: str) -> tuple[str, ...]:
+def _expand_glob_cached(uri: str, auth: bool) -> tuple[str, ...]:
     """Esegui il listing del bucket per un glob (cache di processo).
 
     Le dashboard e i build dei loader chiamano l'espansione più volte per lo
     stesso dataset (una per anno): senza cache ogni chiamata sarebbe una
-    listing completa del prefix.
+    listing completa del prefix. La chiave include ``auth``: un glob privato e
+    uno pubblico non devono condividere la cache.
     """
     bucket, key = parse_gs_url(uri)
 
@@ -276,7 +425,7 @@ def _expand_glob_cached(uri: str) -> tuple[str, ...]:
     from lab_connectors.gcs.client import list_objects
 
     pattern = re.compile(glob_to_regex(key))
-    items = list_objects(bucket, prefix=prefix, auth=False)
+    items = list_objects(bucket, prefix=prefix, auth=auth)
     return tuple(
         sorted(
             f"gs://{bucket}/{item['name']}" for item in items if pattern.match(item.get("name", ""))
@@ -284,16 +433,18 @@ def _expand_glob_cached(uri: str) -> tuple[str, ...]:
     )
 
 
-def expand_glob(uri: str) -> list[str]:
-    """Espande un glob ``gs://`` listando il bucket pubblico (con cache).
+def expand_glob(uri: str, *, auth: bool = False) -> list[str]:
+    """Espande un glob ``gs://`` listando il bucket (con cache).
 
     DuckDB non espande i glob su HTTPS generico, quindi i consumer devono
     risolverli a monte. Il listing è limitato al prefisso che precede il primo
     ``*`` e filtrato con ``glob_to_regex``. Il risultato è cachato per processo
-    (``clear_glob_cache()`` per invalidare).
+    (``clear_glob_cache()`` per invalidare), separatamente per ``auth``.
 
     Args:
         uri: URI ``gs://`` con almeno un ``*``.
+        auth: ``True`` per bucket privati (SDK/ADC, nessun fallback HTTP);
+            ``False`` (default) per il listing pubblico via HTTP API.
 
     Returns:
         URI ``gs://`` ordinati che matchano il glob, o ``[]`` se nessuno.
@@ -305,7 +456,7 @@ def expand_glob(uri: str) -> list[str]:
     """
     if "*" not in uri:
         return [uri]
-    return list(_expand_glob_cached(uri))
+    return list(_expand_glob_cached(uri, auth))
 
 
 def clear_glob_cache() -> None:

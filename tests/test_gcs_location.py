@@ -72,6 +72,38 @@ class TestExpandGlob:
         with pytest.raises(RuntimeError, match="rete"):
             expand_glob("gs://bucket/p/*/x.parquet")
 
+    @pytest.mark.policy
+    def test_auth_true_passa_listing_autenticato(self, monkeypatch) -> None:
+        seen: list[object] = []
+
+        def fake_list_objects(
+            bucket: str, prefix: str = "", auth: object = None, **_kwargs: object
+        ) -> list[dict]:
+            seen.append(auth)
+            return [{"name": "p/s/2024/s_2024_clean.parquet"}]
+
+        monkeypatch.setattr("lab_connectors.gcs.client.list_objects", fake_list_objects)
+        assert expand_glob("gs://bucket/p/s/*/s_*_clean.parquet", auth=True) == [
+            "gs://bucket/p/s/2024/s_2024_clean.parquet"
+        ]
+        assert seen == [True]
+
+    @pytest.mark.policy
+    def test_cache_separa_auth_pubblico_e_privato(self, monkeypatch) -> None:
+        seen: list[object] = []
+
+        def fake_list_objects(
+            bucket: str, prefix: str = "", auth: object = None, **_kwargs: object
+        ) -> list[dict]:
+            seen.append(auth)
+            return [{"name": "p/s/2024/s_2024_clean.parquet"}]
+
+        monkeypatch.setattr("lab_connectors.gcs.client.list_objects", fake_list_objects)
+        uri = "gs://bucket/p/s/*/s_*_clean.parquet"
+        expand_glob(uri)
+        expand_glob(uri, auth=True)
+        assert seen == [False, True]
+
 
 class TestGlobCache:
     def test_espansione_ripetuta_lista_una_volta(self, monkeypatch) -> None:
