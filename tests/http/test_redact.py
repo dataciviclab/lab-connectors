@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 
 import pytest
+import requests
 
-from lab_connectors.http import HttpClient, download, redact_url, redact_urls
+from lab_connectors.http import HttpClient, download, redact_exception, redact_url, redact_urls
 from lab_connectors.http.probe import probe_url_headers
 from lab_connectors.http.types import HttpResult
 
@@ -39,11 +40,77 @@ def test_redact_url_preserva_parametri_non_sensibili_e_v2() -> None:
 
 
 def test_redact_urls_nel_testo() -> None:
-    text = f"errore su {SIGNED} (riprova)"
+    text = (
+        f"errore su {SIGNED} (riprova); "
+        "Max retries exceeded with url: /b?X-Goog-Signature=RELATIVESECRET"
+    )
     red = redact_urls(text)
     assert "supersecret" not in red
+    assert "RELATIVESECRET" not in red
     assert "X-Goog-Signature" not in red
     assert "https://storage.googleapis.com/bucket/file.parquet" in red
+    assert "/b " in red or red.rstrip().endswith("/b")
+
+
+def test_requests_connection_error_forma_reale_redatta() -> None:
+    exc = requests.exceptions.ConnectionError(
+        "HTTPConnectionPool(host='127.0.0.1', port=9): Max retries exceeded "
+        "with url: /b?X-Goog-Signature=RELATIVESECRET (Caused by "
+        "NewConnectionError('Connection refused'))"
+    )
+    assert "RELATIVESECRET" not in redact_urls(str(exc))
+    sanitized = redact_exception(exc)
+    assert "RELATIVESECRET" not in str(sanitized)
+    result = HttpResult(response=None, err=exc)
+    assert "RELATIVESECRET" not in str(result.err)
+
+
+def test_download_error_requests_reale_non_espone_firma(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leak = requests.exceptions.ConnectionError(
+        "Max retries exceeded with url: /b?X-Goog-Signature=RELATIVESECRET"
+    )
+
+    def fake_get(self, url, **kw):
+        return HttpResult(response=None, err=leak)
+
+    monkeypatch.setattr("lab_connectors.http.client.HttpClient.get", fake_get)
+    with pytest.raises(RuntimeError) as ctx:
+        download("http://127.0.0.1:9/b?X-Goog-Signature=RELATIVESECRET", timeout=1)
+    assert "RELATIVESECRET" not in str(ctx.value)
+
+
+def test_log_fallback_non_espone_firma_relativa(caplog: pytest.LogCaptureFixture) -> None:
+    client = HttpClient(timeout=1, max_retries=1)
+    err = requests.exceptions.ConnectionError(
+        "Max retries exceeded with url: /b?X-Goog-Signature=RELATIVESECRET"
+    )
+
+    class FakeSession:
+        def get(self, *_a, **_k):
+            raise err
+
+        def head(self, *_a, **_k):
+            raise err
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(client, "_fallback_session", lambda: FakeSession())
+    monkeypatch.setattr(
+        client,
+        "_run_fallback_chain",
+        lambda *a, **k: HttpResult(response=None, err=Exception("stop")),
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger="lab_connectors.http"):
+            client._get_ssl_fallback(
+                "https://storage.googleapis.com/b?X-Goog-Signature=RELATIVESECRET",
+                requests.exceptions.SSLError("ssl"),
+                {},
+            )
+    finally:
+        monkeypatch.undo()
+    assert "RELATIVESECRET" not in caplog.text
 
 
 def test_http_result_redige_err() -> None:

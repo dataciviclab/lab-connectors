@@ -23,7 +23,7 @@ _SENSITIVE_KEYS = {
     "api_key",
     "apikey",
 }
-_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
+_URL_RE = re.compile(r"https?://[^\s'\"<>]+|[A-Za-z0-9._~%/:-]+\?[^\s'\"<>]+")
 
 
 def redact_url(url: str) -> str:

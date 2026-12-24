@@ -8,7 +8,6 @@ circuit breaker).
 Usage::
 
     from lab_connectors.http import HttpClient
-from lab_connectors.http.redact import redact_url
     from lab_connectors.http.pool import GenericPool
 
     pool = GenericPool(workers=8, client=HttpClient(circuit_threshold=3))
@@ -19,7 +18,7 @@ from lab_connectors.http.redact import redact_url
     for future in as_completed(futures):
         url = futures[future]
         result = future.result()
-        print(redact_url(url), result.is_ok)
+        print(url, result.is_ok)
 """
 
 from __future__ import annotations

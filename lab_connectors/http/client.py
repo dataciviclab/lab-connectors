@@ -34,7 +34,7 @@ import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import InsecureRequestWarning
 
-from lab_connectors.http.redact import redact_url
+from lab_connectors.http.redact import redact_exception, redact_url
 from lab_connectors.http.types import CircuitOpenError, HttpFallbackError, HttpResult
 
 logger = logging.getLogger("lab_connectors.http")
@@ -505,7 +505,7 @@ class HttpClient:
             logger.warning(
                 "Fallback HEAD (verify=False) fallito per %s: %s — catena",
                 redact_url(url),
-                _exc,
+                redact_exception(_exc),
             )
         attempts_before: list[Exception] = [_head_fb] if _head_fb else []
         return self._run_fallback_chain(url, "HEAD", fallback_kwargs, primary_exc, attempts_before)
@@ -573,7 +573,7 @@ class HttpClient:
             logger.warning(
                 "Fallback GET (verify=False) fallito per %s: %s — catena",
                 redact_url(url),
-                _exc,
+                redact_exception(_exc),
             )
         attempts_before: list[Exception] = [_get_fb] if _get_fb else []
         return self._run_fallback_chain(url, "GET", fallback_kwargs, primary_exc, attempts_before)
@@ -660,7 +660,7 @@ class HttpClient:
             logger.warning(
                 "Fallback POST (verify=False) fallito per %s: %s — provo TLS 1.2",
                 redact_url(url),
-                _exc,
+                redact_exception(_exc),
             )
         # Tentativo 2: TLS 1.2
         attempts_before: list[Exception] = [_post_fb] if _post_fb else []
@@ -670,7 +670,11 @@ class HttpClient:
             session.close()
             return HttpResult(response=resp, err=None, ssl_fallback_used=True)
         except requests.exceptions.RequestException as tls12_exc:
-            logger.warning("Fallback POST (TLS 1.2) fallito per %s: %s", redact_url(url), tls12_exc)
+            logger.warning(
+                "Fallback POST (TLS 1.2) fallito per %s: %s",
+                redact_url(url),
+                redact_exception(tls12_exc),
+            )
             attempts_before.append(tls12_exc)
         # Tentativo 3: TLS 1.2 + proxy
         proxies = self._resolve_fallback_proxies()
@@ -834,7 +838,7 @@ class HttpClient:
                 "Fallback %s (TLS 1.2) fallito per %s: %s",
                 method,
                 redact_url(url),
-                exc,
+                redact_exception(exc),
             )
             attempts_before.append(exc)
 
