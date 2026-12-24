@@ -95,6 +95,12 @@ class GcsObjectExistsTest(unittest.TestCase):
             object_exists("test-bucket", "private/file.parquet")
         self.assertEqual(ctx.exception.status, 401)
 
+    @patch("lab_connectors.gcs.client._http_head", return_value=302)
+    def test_redirect_not_success(self, _mock_head) -> None:
+        with self.assertRaises(GcsObjectError) as ctx:
+            object_exists("test-bucket", "redirect/file.parquet")
+        self.assertEqual(ctx.exception.status, 302)
+
     @patch("lab_connectors.gcs.client._http_head", return_value=500)
     def test_server_error_raises(self, _mock_head) -> None:
         with self.assertRaises(GcsObjectError) as ctx:

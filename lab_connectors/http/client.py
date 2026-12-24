@@ -34,7 +34,7 @@ import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import InsecureRequestWarning
 
-from lab_connectors.http.redact import redact_exception, redact_url
+from lab_connectors.http.redact import is_signed_url, redact_exception, redact_url
 from lab_connectors.http.types import CircuitOpenError, HttpFallbackError, HttpResult
 
 logger = logging.getLogger("lab_connectors.http")
@@ -370,6 +370,10 @@ class HttpClient:
                     redact_url(url),
                     attempt + 1,
                 )
+                if is_signed_url(url):
+                    # Un URL firmato è una credenziale: niente verify=False,
+                    # curl -k o TLS 1.2 insicuro su errore certificato.
+                    return HttpResult(response=None, err=exc, ssl_fallback_used=False)
                 urllib3.disable_warnings(category=InsecureRequestWarning)
                 return ssl_fallback_fn(url, primary_exc, kwargs)
 
@@ -557,6 +561,8 @@ class HttpClient:
         kwargs: dict[str, Any],
     ) -> HttpResult:
         """SSL fallback for GET — verify=False poi catena completa."""
+        if is_signed_url(url):
+            return HttpResult(response=None, err=primary_exc, ssl_fallback_used=False)
         fallback_kwargs = {k: v for k, v in kwargs.items() if k != "verify"}
         # Tentativo 1: verify=False
         _get_fb: Exception | None = None
@@ -642,6 +648,8 @@ class HttpClient:
         kwargs: dict[str, Any],
     ) -> HttpResult:
         """SSL fallback for POST — verify=False poi TLS 1.2 poi proxy."""
+        if is_signed_url(url):
+            return HttpResult(response=None, err=primary_exc, ssl_fallback_used=False)
         fallback_kwargs = {k: v for k, v in kwargs.items() if k != "verify"}
         # Tentativo 1: verify=False
         _post_fb: Exception | None = None
@@ -737,6 +745,12 @@ class HttpClient:
 
     def _via_curl(self, url: str, timeout: int | None = None) -> HttpResult:
         """Download via curl -k -L."""
+        if is_signed_url(url):
+            return HttpResult(
+                response=None,
+                err=Exception("fallback curl disabilitato per URL firmato"),
+                ssl_fallback_used=False,
+            )
         curl = shutil.which("curl")
         if not curl:
             return HttpResult(
@@ -768,6 +782,12 @@ class HttpClient:
 
     def _via_urllib(self, url: str, timeout: int | None = None) -> HttpResult:
         """Download via urllib + TLSv1.2 + User-Agent random."""
+        if is_signed_url(url):
+            return HttpResult(
+                response=None,
+                err=Exception("fallback urllib disabilitato per URL firmato"),
+                ssl_fallback_used=False,
+            )
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -824,6 +844,8 @@ class HttpClient:
           4. curl -k
           5. urllib TLS 1.2
         """
+        if is_signed_url(url):
+            return HttpResult(response=None, err=primary_exc, ssl_fallback_used=False)
         fallback_kwargs = {k: v for k, v in kwargs.items() if k != "verify"}
 
         # --- 2: TLS 1.2 ---

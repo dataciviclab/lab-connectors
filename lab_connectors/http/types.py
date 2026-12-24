@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from lab_connectors.http.redact import redact_exception
+from lab_connectors.http.redact import redact_exception, redact_urls
 
 if TYPE_CHECKING:
     pass
@@ -54,9 +54,18 @@ class HttpFallbackError(Exception):
     fallback_error: Exception
 
     def __post_init__(self) -> None:
-        """Redige ricorsivamente gli URL firmati nelle eccezioni annidate."""
+        """Redige ricorsivamente gli URL firmati in campi e args annidati."""
         self.primary_error = redact_exception(self.primary_error)
         self.fallback_error = redact_exception(self.fallback_error)
+        sanitized_args = tuple(
+            redact_exception(arg)
+            if isinstance(arg, BaseException)
+            else redact_urls(arg)
+            if isinstance(arg, str)
+            else arg
+            for arg in self.args
+        )
+        self.args = sanitized_args
 
     def __str__(self) -> str:
         return (

@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import logging
+import traceback
 
 import pytest
 import requests
 
-from lab_connectors.http import HttpClient, download, redact_exception, redact_url, redact_urls
+from lab_connectors.http import (
+    HttpClient,
+    download,
+    is_signed_url,
+    redact_exception,
+    redact_url,
+    redact_urls,
+)
 from lab_connectors.http.probe import probe_url_headers
 from lab_connectors.http.types import HttpFallbackError, HttpResult
 
@@ -173,3 +181,86 @@ def test_http_fallback_error_sanifica_eccezioni_annidate() -> None:
     assert "TOPSECRET" not in repr(result.err)
     assert "TOPSECRET" not in repr(result.err.primary_error)
     assert "TOPSECRET" not in repr(result.err.fallback_error)
+
+
+def test_is_signed_url() -> None:
+    assert is_signed_url(SIGNED)
+    assert not is_signed_url("https://example.test/data.csv")
+
+
+def test_redact_exception_causa_contesto_args_e_traceback() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        try:
+            raise ValueError(f"inner {url}")
+        except ValueError as inner:
+            raise RuntimeError("outer failed") from inner
+    except RuntimeError as outer:
+        sanitized = redact_exception(outer)
+        text = "".join(traceback.format_exception(sanitized))
+        assert "TOPSECRET" not in text
+        assert "TOPSECRET" not in repr(sanitized.__cause__)
+    try:
+        try:
+            raise ValueError(f"inner {url}")
+        except ValueError:
+            raise RuntimeError("outer context")  # noqa: B904 — testa __context__ implicito
+    except RuntimeError as outer:
+        sanitized = redact_exception(outer)
+        text = "".join(traceback.format_exception(sanitized))
+        assert "TOPSECRET" not in text
+        assert sanitized.__context__ is not None
+        assert "TOPSECRET" not in repr(sanitized.__context__)
+    # argomenti posizionali di HttpFallbackError
+    nested = HttpFallbackError(
+        ValueError(f"primary {url}"),
+        ConnectionError(f"fallback {url}"),
+    )
+    assert "TOPSECRET" not in repr(nested)
+    assert all("TOPSECRET" not in repr(arg) for arg in nested.args)
+    # ciclo causa -> nessun ricorsione infinita
+    cyclic = RuntimeError("loop")
+    cyclic.__cause__ = cyclic
+    redact_exception(cyclic)
+
+
+def test_traceback_http_result_non_espone_firma() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        try:
+            raise ValueError(url)
+        except ValueError as exc:
+            raise RuntimeError("failed") from exc
+    except RuntimeError as exc:
+        result = HttpResult(response=None, err=exc)
+        text = "".join(traceback.format_exception(result.err))
+        assert "TOPSECRET" not in text
+
+
+def test_ssl_error_su_url_firmato_nessun_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = HttpClient(timeout=1, max_retries=2)
+    calls = {"fallback": 0, "curl": 0, "urllib": 0}
+
+    def fake_request(*_a, **_k):
+        raise requests.exceptions.SSLError(
+            "certificate verify failed: /b?X-Goog-Signature=TOPSECRET"
+        )
+
+    def fake_fallback(*_a, **_k):
+        calls["fallback"] += 1
+        raise AssertionError("fallback chiamato per URL firmato")
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    monkeypatch.setattr(client, "_get_ssl_fallback", fake_fallback)
+    monkeypatch.setattr(client, "_head_ssl_fallback", fake_fallback)
+    monkeypatch.setattr(client, "_post_ssl_fallback", fake_fallback)
+    monkeypatch.setattr(client, "_via_curl", lambda *a, **k: calls.__setitem__("curl", 1))
+    monkeypatch.setattr(client, "_via_urllib", lambda *a, **k: calls.__setitem__("urllib", 1))
+
+    for method in ("get", "head"):
+        result = getattr(client, method)(SIGNED)
+        assert result.response is None
+        assert result.err is not None
+        assert "TOPSECRET" not in str(result.err)
+        assert "TOPSECRET" not in repr(result.err)
+    assert calls == {"fallback": 0, "curl": 0, "urllib": 0}

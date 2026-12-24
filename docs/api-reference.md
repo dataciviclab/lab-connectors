@@ -221,12 +221,13 @@ accessibile non viene confuso con uno mancante. `upload_file()` e
 ### Redazione URL firmati
 
 ```python
-from lab_connectors.http import redact_url, redact_urls, redact_exception
+from lab_connectors.http import redact_url, redact_urls, redact_exception, is_signed_url
 
 redact_url(url)
 # → rimuove X-Goog-*, X-Amz-*, Signature, GoogleAccessId, Expires, token...
 redact_urls("errore su https://...?...X-Goog-Signature=...")
-# → redige tutti gli URL http(s) nel testo
+# → redige URL assoluti e path relativi con query nel testo
+is_signed_url(url)  # True se la query contiene una firma/credenziale
 ```
 
 `HttpClient` redige gli URL firmati in log/errori (`HttpResult.err` viene

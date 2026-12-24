@@ -289,7 +289,7 @@ def object_exists(bucket: str, key: str) -> bool:
         raise GcsObjectError(bucket, key, status=None)
     if status == 404:
         return False
-    if status < 400:
+    if 200 <= status < 300:
         return True
     raise GcsObjectError(bucket, key, status=status)
 
