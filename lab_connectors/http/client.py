@@ -34,6 +34,7 @@ import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import InsecureRequestWarning
 
+from lab_connectors.http.redact import redact_url
 from lab_connectors.http.types import CircuitOpenError, HttpFallbackError, HttpResult
 
 logger = logging.getLogger("lab_connectors.http")
@@ -366,7 +367,7 @@ class HttpClient:
                 logger.warning(
                     "SSL error on %s %s (attempt %d) — fallback",
                     method_name,
-                    url,
+                    redact_url(url),
                     attempt + 1,
                 )
                 urllib3.disable_warnings(category=InsecureRequestWarning)
@@ -382,7 +383,7 @@ class HttpClient:
                     logger.info(
                         "Ultimo tentativo fallito per %s %s — riprovo con fallback proxy",
                         method_name,
-                        url,
+                        redact_url(url),
                     )
                     try:
                         kwargs["proxies"] = fallback_proxies
@@ -420,7 +421,7 @@ class HttpClient:
                 "HTTP %s on %s %s — retrying with fallback proxy",
                 blocked_status,
                 method_name,
-                url,
+                redact_url(url),
             )
             try:
                 kwargs["proxies"] = fallback_proxies
@@ -455,7 +456,7 @@ class HttpClient:
         # Circuit breaker check
         if self._circuit_should_block(url):
             host = self._netloc(url)
-            logger.warning("HEAD %s — skipped (circuit open for %s)", url, host)
+            logger.warning("HEAD %s — skipped (circuit open for %s)", redact_url(url), host)
             return HttpResult(
                 response=None,
                 err=CircuitOpenError(f"Circuit open for host {host}"),
@@ -503,7 +504,7 @@ class HttpClient:
             _head_fb = _exc
             logger.warning(
                 "Fallback HEAD (verify=False) fallito per %s: %s — catena",
-                url,
+                redact_url(url),
                 _exc,
             )
         attempts_before: list[Exception] = [_head_fb] if _head_fb else []
@@ -527,7 +528,7 @@ class HttpClient:
         # Circuit breaker check
         if self._circuit_should_block(url):
             host = self._netloc(url)
-            logger.warning("GET %s — skipped (circuit open for %s)", url, host)
+            logger.warning("GET %s — skipped (circuit open for %s)", redact_url(url), host)
             return HttpResult(
                 response=None,
                 err=CircuitOpenError(f"Circuit open for host {host}"),
@@ -571,7 +572,7 @@ class HttpClient:
             _get_fb = _exc
             logger.warning(
                 "Fallback GET (verify=False) fallito per %s: %s — catena",
-                url,
+                redact_url(url),
                 _exc,
             )
         attempts_before: list[Exception] = [_get_fb] if _get_fb else []
@@ -610,7 +611,7 @@ class HttpClient:
         # Circuit breaker check
         if self._circuit_should_block(url):
             host = self._netloc(url)
-            logger.warning("POST %s — skipped (circuit open for %s)", url, host)
+            logger.warning("POST %s — skipped (circuit open for %s)", redact_url(url), host)
             return HttpResult(
                 response=None,
                 err=CircuitOpenError(f"Circuit open for host {host}"),
@@ -658,7 +659,7 @@ class HttpClient:
             _post_fb = _exc
             logger.warning(
                 "Fallback POST (verify=False) fallito per %s: %s — provo TLS 1.2",
-                url,
+                redact_url(url),
                 _exc,
             )
         # Tentativo 2: TLS 1.2
@@ -669,7 +670,7 @@ class HttpClient:
             session.close()
             return HttpResult(response=resp, err=None, ssl_fallback_used=True)
         except requests.exceptions.RequestException as tls12_exc:
-            logger.warning("Fallback POST (TLS 1.2) fallito per %s: %s", url, tls12_exc)
+            logger.warning("Fallback POST (TLS 1.2) fallito per %s: %s", redact_url(url), tls12_exc)
             attempts_before.append(tls12_exc)
         # Tentativo 3: TLS 1.2 + proxy
         proxies = self._resolve_fallback_proxies()
@@ -687,7 +688,7 @@ class HttpClient:
                 session.close()
                 return HttpResult(response=resp, err=None, ssl_fallback_used=True)
             except requests.exceptions.RequestException as proxy_exc:
-                logger.warning("Fallback POST (TLS 1.2 + proxy) fallito per %s", url)
+                logger.warning("Fallback POST (TLS 1.2 + proxy) fallito per %s", redact_url(url))
                 attempts_before.append(proxy_exc)
         # Tentativo 4: curl -k (solo GET-like, per POST usiamo solo requests)
         return HttpResult(
@@ -832,7 +833,7 @@ class HttpClient:
             logger.warning(
                 "Fallback %s (TLS 1.2) fallito per %s: %s",
                 method,
-                url,
+                redact_url(url),
                 exc,
             )
             attempts_before.append(exc)
@@ -844,7 +845,7 @@ class HttpClient:
         logger.warning(
             "Fallback %s (TLS 1.2 + proxy) fallito per %s",
             method,
-            url,
+            redact_url(url),
         )
         if result.err:
             attempts_before.append(result.err)
@@ -853,7 +854,7 @@ class HttpClient:
         result = self._via_curl(url)
         if result.is_ok:
             return result
-        logger.warning("Fallback %s (curl) fallito per %s", method, url)
+        logger.warning("Fallback %s (curl) fallito per %s", method, redact_url(url))
         if result.err:
             attempts_before.append(result.err)
 
@@ -861,7 +862,7 @@ class HttpClient:
         result = self._via_urllib(url)
         if result.is_ok:
             return result
-        logger.warning("Fallback %s (urllib) fallito per %s", method, url)
+        logger.warning("Fallback %s (urllib) fallito per %s", method, redact_url(url))
         if result.err:
             attempts_before.append(result.err)
 

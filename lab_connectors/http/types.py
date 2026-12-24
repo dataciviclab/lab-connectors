@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from lab_connectors.http.redact import redact_exception
+
 if TYPE_CHECKING:
     pass
 
@@ -84,6 +86,11 @@ class HttpResult:
     response: ResponseLike | None
     err: Exception | None
     ssl_fallback_used: bool | None = None
+
+    def __post_init__(self) -> None:
+        """Redige eventuali URL firmati nel messaggio d'errore."""
+        if self.err is not None:
+            self.err = redact_exception(self.err)
 
     def as_tuple(self) -> tuple[object | None, Exception | None]:
         """Explicit tuple conversion for callers that need tuple unpacking."""

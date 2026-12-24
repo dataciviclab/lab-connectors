@@ -1,0 +1,88 @@
+"""Test redazione URL firmati e gestione errori espliciti (403 vs 404)."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from lab_connectors.http import HttpClient, download, redact_url, redact_urls
+from lab_connectors.http.probe import probe_url_headers
+from lab_connectors.http.types import HttpResult
+
+pytestmark = [pytest.mark.contract, pytest.mark.policy]
+
+SIGNED = (
+    "https://storage.googleapis.com/bucket/file.parquet"
+    "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=sa%40proj.iam"
+    "&X-Goog-Date=20261224T100000Z&X-Goog-Expires=600"
+    "&X-Goog-SignedHeaders=host&X-Goog-Signature=supersecret"
+)
+
+
+def test_redact_url_rimuove_tutta_la_firma_gcs() -> None:
+    red = redact_url(SIGNED)
+    assert red == "https://storage.googleapis.com/bucket/file.parquet"
+    assert "X-Goog" not in red and "supersecret" not in red
+    assert redact_url(red) == red  # idempotente
+
+
+def test_redact_url_preserva_parametri_non_sensibili_e_v2() -> None:
+    assert redact_url("https://example.test/a?x=1") == "https://example.test/a?x=1"
+    v2 = (
+        "https://storage.googleapis.com/b/f.parquet"
+        "?GoogleAccessId=sa%40proj.iam&Expires=123&Signature=abc&foo=bar"
+    )
+    red = redact_url(v2)
+    assert red == "https://storage.googleapis.com/b/f.parquet?foo=bar"
+    assert "abc" not in red and "GoogleAccessId" not in red
+
+
+def test_redact_urls_nel_testo() -> None:
+    text = f"errore su {SIGNED} (riprova)"
+    red = redact_urls(text)
+    assert "supersecret" not in red
+    assert "X-Goog-Signature" not in red
+    assert "https://storage.googleapis.com/bucket/file.parquet" in red
+
+
+def test_http_result_redige_err() -> None:
+    result = HttpResult(response=None, err=ConnectionError(f"boom {SIGNED}"))
+    assert "supersecret" not in str(result.err)
+    assert "X-Goog" not in str(result.err)
+
+
+def test_download_error_non_espone_firma(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_get(self, url, **kw):
+        return HttpResult(response=None, err=ConnectionError(f"connection failed for {url}"))
+
+    monkeypatch.setattr("lab_connectors.http.client.HttpClient.get", fake_get)
+    with pytest.raises(RuntimeError) as ctx:
+        download(SIGNED, timeout=5)
+    assert "supersecret" not in str(ctx.value)
+    assert "X-Goog" not in str(ctx.value)
+
+
+def test_probe_error_non_espone_firma(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = HttpClient(timeout=5, max_retries=1)
+    err = ConnectionError(f"failed {SIGNED}")
+    monkeypatch.setattr(client, "head", lambda url, **kw: HttpResult(response=None, err=err))
+    monkeypatch.setattr(client, "get", lambda url, **kw: HttpResult(response=None, err=err))
+    with pytest.raises(RuntimeError) as ctx:
+        probe_url_headers(SIGNED, client=client)
+    assert "supersecret" not in str(ctx.value)
+    assert "X-Goog" not in str(ctx.value)
+    cause = ctx.value.__cause__
+    assert cause is not None
+    assert "supersecret" not in str(cause)
+
+
+def test_log_client_non_espone_firma(caplog: pytest.LogCaptureFixture) -> None:
+    client = HttpClient(circuit_threshold=1)
+    host = "storage.googleapis.com"
+    client._cb_consecutive[host] = 1
+    with caplog.at_level(logging.WARNING, logger="lab_connectors.http"):
+        result = client.head(SIGNED)
+    assert result.err is not None
+    assert "supersecret" not in caplog.text
+    assert "X-Goog-Signature" not in caplog.text

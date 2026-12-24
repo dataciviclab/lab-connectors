@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from lab_connectors.gcs import list_objects, object_exists
+from lab_connectors.gcs import GcsObjectError, list_objects, object_exists
 from lab_connectors.gcs.client import check_public
 
 pytestmark = pytest.mark.adapter
@@ -72,15 +72,40 @@ class GcsListObjectsTest(unittest.TestCase):
 
 
 class GcsObjectExistsTest(unittest.TestCase):
-    """object_exists via HEAD pubblico."""
+    """object_exists: True solo 2xx, False solo 404; 403/errori espliciti."""
 
     @patch("lab_connectors.gcs.client._http_head", return_value=200)
     def test_exists_returns_true(self, _mock_head) -> None:
         self.assertTrue(object_exists("test-bucket", "existing/file.parquet"))
 
-    @patch("lab_connectors.gcs.client._http_head", return_value=None)
+    @patch("lab_connectors.gcs.client._http_head", return_value=404)
     def test_not_found_returns_false(self, _mock_head) -> None:
         self.assertFalse(object_exists("test-bucket", "missing/file.parquet"))
+
+    @patch("lab_connectors.gcs.client._http_head", return_value=403)
+    def test_forbidden_raises_not_false(self, _mock_head) -> None:
+        with self.assertRaises(GcsObjectError) as ctx:
+            object_exists("test-bucket", "private/file.parquet")
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertIn("HTTP 403", str(ctx.exception))
+
+    @patch("lab_connectors.gcs.client._http_head", return_value=401)
+    def test_unauthorized_raises(self, _mock_head) -> None:
+        with self.assertRaises(GcsObjectError) as ctx:
+            object_exists("test-bucket", "private/file.parquet")
+        self.assertEqual(ctx.exception.status, 401)
+
+    @patch("lab_connectors.gcs.client._http_head", return_value=500)
+    def test_server_error_raises(self, _mock_head) -> None:
+        with self.assertRaises(GcsObjectError) as ctx:
+            object_exists("test-bucket", "broken/file.parquet")
+        self.assertEqual(ctx.exception.status, 500)
+
+    @patch("lab_connectors.gcs.client._http_head", return_value=None)
+    def test_network_error_raises(self, _mock_head) -> None:
+        with self.assertRaises(GcsObjectError) as ctx:
+            object_exists("test-bucket", "unreachable/file.parquet")
+        self.assertIsNone(ctx.exception.status)
 
 
 class GcsCheckPublicTest(unittest.TestCase):
