@@ -88,7 +88,13 @@ urls = location_urls({"path": "gs://dataciviclab-clean/p/s/2024/s_2024_clean.par
 
 `location_urls()` è il contratto unico per "location del registry → file
 leggibili": gestisce path puntuali, glob multi-anno (`*` sostituito con
-l'anno) e espansione del glob via listing (`expand_glob`).
+l'anno) e espansione del glob via listing (`expand_glob`, con `auth=True` per
+bucket privati).
+
+`clean_url()` / `signed_url()` generano URL V4 firmati (ADC → impersonazione
+SA → `signBlob`); `mart` resta pubblico. Il TTL è configurabile (default
+`DEFAULT_SIGNED_URL_TTL`, env `DCL_GCS_SIGNED_URL_TTL`); il signer si passa
+via argomento o `DCL_GCS_SIGNER`.
 
 `object_exists()` restituisce `True` per 2xx e `False` **solo** per 404:
 401/403/5xx o errore di rete sollevano `GcsObjectError` (`.status`), così un

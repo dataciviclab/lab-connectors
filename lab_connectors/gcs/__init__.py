@@ -16,6 +16,7 @@ from lab_connectors.gcs.client import (
 from lab_connectors.gcs.paths import (
     CLEAN_BUCKET,
     MART_BUCKET,
+    clean_url,
     clear_glob_cache,
     expand_glob,
     get_bucket,
@@ -28,6 +29,7 @@ from lab_connectors.gcs.paths import (
     parse_gs_url,
     pipeline_run,
     resolve,
+    signed_url,
 )
 
 __all__ = [
@@ -40,6 +42,7 @@ __all__ = [
     # Path contract
     "CLEAN_BUCKET",
     "MART_BUCKET",
+    "clean_url",
     "clear_glob_cache",
     "expand_glob",
     "get_bucket",
@@ -52,4 +55,5 @@ __all__ = [
     "parse_gs_url",
     "pipeline_run",
     "resolve",
+    "signed_url",
 ]
