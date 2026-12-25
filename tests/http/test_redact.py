@@ -257,10 +257,74 @@ def test_ssl_error_su_url_firmato_nessun_fallback(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(client, "_via_curl", lambda *a, **k: calls.__setitem__("curl", 1))
     monkeypatch.setattr(client, "_via_urllib", lambda *a, **k: calls.__setitem__("urllib", 1))
 
-    for method in ("get", "head"):
+    for method in ("get", "head", "post"):
         result = getattr(client, method)(SIGNED)
         assert result.response is None
         assert result.err is not None
         assert "TOPSECRET" not in str(result.err)
         assert "TOPSECRET" not in repr(result.err)
     assert calls == {"fallback": 0, "curl": 0, "urllib": 0}
+
+
+def test_redact_exception_note_esterna_e_causa() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        try:
+            inner = ValueError("inner failed")
+            inner.add_note(f"nota causa {url}")
+            raise inner
+        except ValueError as inner:
+            outer = RuntimeError("outer failed")
+            outer.add_note(f"nota esterna {url}")
+            raise outer from inner
+    except RuntimeError as exc:
+        sanitized = redact_exception(exc)
+        assert "TOPSECRET" not in repr(sanitized.__notes__)
+        assert sanitized.__cause__ is not None
+        assert "TOPSECRET" not in repr(sanitized.__cause__.__notes__)
+        text = "".join(traceback.format_exception(sanitized))
+        assert "TOPSECRET" not in text
+
+        sanitized_rebuilt = redact_exception(
+            RuntimeError(f"failed {url}")
+        )  # caso con messaggio che richiede ricreazione
+        sanitized_rebuilt.add_note("nota ok")
+        assert "TOPSECRET" not in str(sanitized_rebuilt)
+
+
+def test_redact_exception_contenitori_ciclici_e_profondi() -> None:
+    cyclic_list: list[object] = []
+    cyclic_list.append(cyclic_list)
+    sanitized_list = redact_exception(RuntimeError("failed", cyclic_list))
+    assert sanitized_list is not None
+    cyclic_dict: dict[str, object] = {}
+    cyclic_dict["self"] = cyclic_dict
+    sanitized_dict = redact_exception(RuntimeError("failed", cyclic_dict))
+    assert sanitized_dict is not None
+
+    deep: object = "leaf"
+    for _ in range(50):
+        deep = [deep]
+    sanitized_deep = redact_exception(RuntimeError("failed", deep))
+    assert sanitized_deep is not None
+
+
+def test_redact_exception_preserva_note_quando_ricrea() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class CustomError(Exception):
+        def __init__(self, raw: str) -> None:
+            super().__init__("custom failed")
+            self.raw = raw
+
+        def __str__(self) -> str:
+            return f"custom {self.raw}"
+
+    exc = CustomError(url)
+    exc.add_note(f"nota {url}")
+    sanitized = redact_exception(exc)
+    assert "TOPSECRET" not in str(sanitized)
+    assert "TOPSECRET" not in repr(sanitized)
+    assert "TOPSECRET" not in repr(sanitized.__notes__)
+    assert "TOPSECRET" not in repr(sanitized.args)
+    assert len(sanitized.__notes__) == 1

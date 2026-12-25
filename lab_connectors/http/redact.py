@@ -25,6 +25,8 @@ _SENSITIVE_KEYS = {
     "apikey",
 }
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+|[A-Za-z0-9._~%/:-]+\?[^\s'\"<>]+")
+_MAX_DEPTH = 32
+_DEEP_PLACEHOLDER = "<redacted: depth limit>"
 
 
 def redact_url(url: str) -> str:
@@ -60,51 +62,112 @@ def redact_urls(text: str) -> str:
 
 
 def is_signed_url(url: str) -> bool:
-    """Indica se l'URL contiene parametri di firma/credenziale nella query."""
+    """Indica se l'URL contiene parametri di firma/credenziale nella query.
+
+    Scelta prudente: considera sensibili anche ``key``/``token``/``expires``;
+    per URL pubblici con questi parametri il fallback TLS insicuro è disattivato.
+    """
     return redact_url(url) != url
 
 
-def _sanitize_part(value: Any, memo: dict[int, BaseException]) -> Any:
+def _sanitize_part(
+    value: Any,
+    memo: dict[int, Any],
+    depth: int = 0,
+) -> Any:
     if isinstance(value, BaseException):
         return redact_exception(value, memo)
     if isinstance(value, str):
         return redact_urls(value)
-    if isinstance(value, tuple):
-        return tuple(_sanitize_part(v, memo) for v in value)
+    if depth >= _MAX_DEPTH:
+        return _DEEP_PLACEHOLDER
+    next_depth = depth + 1
+    obj_id = id(value)
     if isinstance(value, list):
-        return [_sanitize_part(v, memo) for v in value]
+        if obj_id in memo:
+            return memo[obj_id]
+        result_list: list[Any] = []
+        memo[obj_id] = result_list
+        result_list.extend(_sanitize_part(item, memo, next_depth) for item in value)
+        return result_list
     if isinstance(value, dict):
-        return {k: _sanitize_part(v, memo) for k, v in value.items()}
+        if obj_id in memo:
+            return memo[obj_id]
+        result_dict: dict[Any, Any] = {}
+        memo[obj_id] = result_dict
+        for key, item in value.items():
+            result_dict[_sanitize_part(key, memo, next_depth)] = _sanitize_part(
+                item, memo, next_depth
+            )
+        return result_dict
+    if isinstance(value, tuple):
+        if obj_id in memo:
+            return memo[obj_id]
+        temp: list[Any] = []
+        memo[obj_id] = temp
+        temp.extend(_sanitize_part(item, memo, next_depth) for item in value)
+        result_tuple = tuple(temp)
+        memo[obj_id] = result_tuple
+        return result_tuple
     return value
+
+
+def _redact_notes(exc: BaseException, memo: dict[int, Any]) -> list[str] | None:
+    notes = getattr(exc, "__notes__", None)
+    if not isinstance(notes, list):
+        return None
+    sanitized = _sanitize_part(list(notes), memo, 0)
+    if isinstance(sanitized, list):
+        return [str(note) for note in sanitized]
+    return [str(sanitized)]
 
 
 def redact_exception[E: BaseException](
     exc: E,
-    _memo: dict[int, BaseException] | None = None,
+    _memo: dict[int, Any] | None = None,
 ) -> E:
     """Ritorna un'eccezione con URL firmati rimossi da messaggio e catena.
 
-    Pulisce ricorsivamente ``args``, ``__cause__`` e ``__context__`` (gestendo
-    cicli), così anche ``repr`` e ``traceback.format_exception`` non espongono
-    la firma. Se il messaggio non contiene URL sensibili ritorna lo stesso
-    oggetto.
+    Pulisce ricorsivamente ``args``, ``__cause__``, ``__context__``, ``__notes__``
+    e i contenitori annidati (con gestione cicli e limite di profondità), così
+    anche ``repr`` e ``traceback.format_exception`` non espongono la firma.
+    Se il messaggio non contiene URL sensibili ritorna lo stesso oggetto.
     """
-    memo = {} if _memo is None else _memo
-    if id(exc) in memo:
+    memo: dict[int, Any] = {} if _memo is None else _memo
+    if id(exc) in memo and isinstance(memo[id(exc)], BaseException):
         return cast(E, memo[id(exc)])
     memo[id(exc)] = exc
 
-    new_args = tuple(_sanitize_part(arg, memo) for arg in exc.args)
-    if new_args != exc.args:
+    if isinstance(exc, BaseExceptionGroup):
+        children = [_sanitize_part(child, memo, 0) for child in exc.exceptions]
+        if any(new is not old for new, old in zip(children, exc.exceptions, strict=True)):
+            try:
+                group = type(exc)(redact_urls(exc.message), children)
+                memo[id(exc)] = group
+                sanitized_notes = _redact_notes(exc, memo)
+                if sanitized_notes:
+                    group.__notes__ = sanitized_notes
+                return cast(E, group)
+            except Exception:
+                pass
+
+    new_args = tuple(_sanitize_part(arg, memo, 0) for arg in exc.args)
+    try:
+        exc.args = new_args
+    except Exception:
+        pass
+
+    notes = _redact_notes(exc, memo)
+    if notes is not None:
         try:
-            exc.args = new_args
+            exc.__notes__ = notes
         except Exception:
             pass
 
     for attr in ("__cause__", "__context__"):
         child = getattr(exc, attr, None)
         if isinstance(child, BaseException):
-            sanitized_child = _sanitize_part(child, memo)
+            sanitized_child = _sanitize_part(child, memo, 0)
             if sanitized_child is not child:
                 try:
                     setattr(exc, attr, sanitized_child)
@@ -118,10 +181,14 @@ def redact_exception[E: BaseException](
             candidate = type(exc)(safe)
             candidate.__cause__ = exc.__cause__
             candidate.__context__ = exc.__context__
+            if notes:
+                candidate.__notes__ = list(notes)
             memo[id(exc)] = candidate
             return cast(E, candidate)
         except Exception:
             wrapped = RuntimeError(safe)
+            if notes:
+                wrapped.__notes__ = list(notes)
             memo[id(exc)] = wrapped
             return cast(E, wrapped)
     return exc

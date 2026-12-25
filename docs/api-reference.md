@@ -227,7 +227,7 @@ redact_url(url)
 # → rimuove X-Goog-*, X-Amz-*, Signature, GoogleAccessId, Expires, token...
 redact_urls("errore su https://...?...X-Goog-Signature=...")
 # → redige URL assoluti e path relativi con query nel testo
-is_signed_url(url)  # True se la query contiene una firma/credenziale
+is_signed_url(url)  # True se la query contiene una firma/credenziale (anche key/token/expires: scelta prudente)
 ```
 
 `HttpClient` redige gli URL firmati in log/errori (`HttpResult.err` viene
