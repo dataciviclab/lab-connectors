@@ -11,6 +11,7 @@ from typing import Any
 import requests
 
 from lab_connectors.http import HttpClient
+from lab_connectors.http.redact import redact_exception, redact_urls
 from lab_connectors.http.types import CircuitOpenError, HttpFallbackError
 
 PROBE_TIMEOUT = 30
@@ -183,5 +184,5 @@ def probe_url_headers(
 
     cause = range_result.err or head_result.err
     if cause is not None:
-        raise RuntimeError(f"HEAD failed for {url}") from cause
-    raise RuntimeError(f"HEAD failed for {url}")
+        raise RuntimeError(redact_urls(f"HEAD failed for {url}")) from redact_exception(cause)
+    raise RuntimeError(redact_urls(f"HEAD failed for {url}"))

@@ -14,6 +14,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from lab_connectors.http.redact import redact_urls
+
 # ---------------------------------------------------------------------------
 # Client singleton
 # ---------------------------------------------------------------------------
@@ -63,10 +65,10 @@ def _http_get_json(url: str, *, timeout: int = 30) -> dict[str, Any]:
     resp = result.response
     if resp is None or resp.status_code >= 400:
         status = resp.status_code if resp is not None else "no response"
-        raise RuntimeError(f"GCS HTTP error {status} per {url} ({result.err})")
+        raise RuntimeError(redact_urls(f"GCS HTTP error {status} per {url} ({result.err})"))
     payload = resp.json()
     if not isinstance(payload, dict):
-        raise TypeError(f"Risposta GCS non valida (non oggetto JSON): {url}")
+        raise TypeError(redact_urls(f"Risposta GCS non valida (non oggetto JSON): {url}"))
     return payload
 
 
@@ -245,10 +247,51 @@ def list_objects(
     return all_items
 
 
+class GcsObjectError(RuntimeError):
+    """Errore nel verificare l'esistenza di un oggetto GCS.
+
+    ``status`` è lo status HTTP (``None`` se non c'è risposta). Un 404 non
+    produce questa eccezione: ``object_exists`` restituisce ``False`` solo per
+    il 404. 401/403/5xx/errore di rete sono errori espliciti.
+    """
+
+    def __init__(self, bucket: str, key: str, *, status: int | None) -> None:
+        """Inizializza l'errore con bucket/key/status HTTP."""
+        self.bucket = bucket
+        self.key = key
+        self.status = status
+        if status == 403:
+            message = f"accesso negato a gs://{bucket}/{key} (HTTP 403)"
+        elif status == 401:
+            message = f"autenticazione richiesta per gs://{bucket}/{key} (HTTP 401)"
+        elif status is None:
+            message = f"impossibile verificare gs://{bucket}/{key}: nessuna risposta HTTP"
+        else:
+            message = f"verifica di gs://{bucket}/{key} fallita (HTTP {status})"
+        super().__init__(message)
+
+
 def object_exists(bucket: str, key: str) -> bool:
-    """Verifica se un oggetto esiste in un bucket tramite HEAD pubblico."""
+    """Verifica se un oggetto esiste in un bucket tramite HEAD pubblico.
+
+    Returns:
+        ``True`` se l'oggetto esiste (status < 400), ``False`` solo se GCS
+        risponde 404.
+
+    Raises:
+        GcsObjectError: per 401/403/altri status non-404 o errore di rete.
+            Un oggetto non accessibile non deve essere confuso con un oggetto
+            mancante.
+
+    """
     status = _gcs_http_head(bucket, key)
-    return status is not None and status < 400
+    if status is None:
+        raise GcsObjectError(bucket, key, status=None)
+    if status == 404:
+        return False
+    if 200 <= status < 300:
+        return True
+    raise GcsObjectError(bucket, key, status=status)
 
 
 def check_public(url: str) -> dict[str, Any]:

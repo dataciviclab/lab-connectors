@@ -12,6 +12,7 @@ non lo forza mai al primo tentativo.
 from __future__ import annotations
 
 from lab_connectors.http import HttpClient
+from lab_connectors.http.redact import redact_urls
 
 
 def download(
@@ -60,4 +61,4 @@ def download(
 
     status = result.response.status_code if result.response else "no response"
     err = str(result.err) if result.err else f"HTTP {status}"
-    raise RuntimeError(f"Download failed for {url}: {err}")
+    raise RuntimeError(redact_urls(f"Download failed for {url}: {err}"))

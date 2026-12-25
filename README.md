@@ -90,6 +90,13 @@ urls = location_urls({"path": "gs://dataciviclab-clean/p/s/2024/s_2024_clean.par
 leggibili": gestisce path puntuali, glob multi-anno (`*` sostituito con
 l'anno) e espansione del glob via listing (`expand_glob`).
 
+`object_exists()` restituisce `True` per 2xx e `False` **solo** per 404:
+401/403/5xx o errore di rete sollevano `GcsObjectError` (`.status`), così un
+oggetto non accessibile non viene confuso con uno mancante. Gli URL firmati
+non devono finire in log/errori: `lab_connectors.http` offre `redact_url()`,
+`redact_urls()` e `redact_exception()`, già usati da `HttpClient`, `download()`
+e `probe_url_headers()`.
+
 ## DuckDB
 
 Context manager che elimina il pattern `connect() + try/finally + close()`.

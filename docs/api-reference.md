@@ -201,7 +201,8 @@ from lab_connectors.gcs import list_objects, object_exists, upload_file, upload_
 # List public bucket (HTTP API)
 results = list_objects("dataciviclab-clean", prefix="ispra/", auth=False)
 
-# Check if object exists (HEAD, no SDK needed)
+# Check if object exists: True se esiste, False solo se 404;
+# 401/403/5xx/errore di rete sollevano GcsObjectError
 exists = object_exists("dataciviclab-clean", "ispra_ru_base/2024/file.parquet")
 
 # Upload file (requires auth)
@@ -211,8 +212,27 @@ upload_file("/tmp/file.parquet", "dataciviclab-clean", "slug/2024/file.parquet")
 upload_string('{"key": "value"}', "dataciviclab-clean", "slug/2024/manifest.json")
 ```
 
-`object_exists()` non richiede il SDK (solo HTTP API). `upload_file()` e
+`object_exists()` non richiede il SDK (solo HTTP API): restituisce `True` per
+2xx e `False` solo per 404; 401/403/altri status o errore di rete sollevano
+`GcsObjectError` (con `.status`, `.bucket`, `.key`), così un oggetto non
+accessibile non viene confuso con uno mancante. `upload_file()` e
 `upload_string()` richiedono SDK autenticato.
+
+### Redazione URL firmati
+
+```python
+from lab_connectors.http import redact_url, redact_urls, redact_exception, is_signed_url
+
+redact_url(url)
+# → rimuove X-Goog-*, X-Amz-*, Signature, GoogleAccessId, Expires, token...
+redact_urls("errore su https://...?...X-Goog-Signature=...")
+# → redige URL assoluti e path relativi con query nel testo
+is_signed_url(url)  # True se la query contiene una firma/credenziale (anche key/token/expires: scelta prudente)
+```
+
+`HttpClient` redige gli URL firmati in log/errori (`HttpResult.err` viene
+sanificato in costruzione); `download()` e `probe_url_headers()` usano
+`redact_urls` nei messaggi d'errore.
 
 ### Path contract GCS (`lab_connectors.gcs.paths`)
 

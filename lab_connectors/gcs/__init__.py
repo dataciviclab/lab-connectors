@@ -7,6 +7,7 @@ Il modulo ``paths`` espone i path contract canonici per tutti gli artifact GCS d
 from __future__ import annotations
 
 from lab_connectors.gcs.client import (
+    GcsObjectError,
     list_objects,
     object_exists,
     upload_file,
@@ -31,6 +32,7 @@ from lab_connectors.gcs.paths import (
 
 __all__ = [
     # GCS client
+    "GcsObjectError",
     "list_objects",
     "object_exists",
     "upload_file",

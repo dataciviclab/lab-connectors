@@ -1,0 +1,194 @@
+"""Redazione di URL firmati da log, errori e messaggi.
+
+Gli URL firmati GCS/S3 portano la firma nella query string (``X-Goog-*``,
+``X-Amz-*``, ``Signature``, ...). Non devono comparire in log, errori o
+telemetria: questo modulo li pulisce in modo idempotente.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, cast
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+_SENSITIVE_PREFIXES = ("x-goog-", "x-amz-", "x-ms-")
+_SENSITIVE_KEYS = {
+    "signature",
+    "sig",
+    "googleaccessid",
+    "expires",
+    "token",
+    "access_token",
+    "auth",
+    "key",
+    "api_key",
+    "apikey",
+}
+_URL_RE = re.compile(r"https?://[^\s'\"<>]+|[A-Za-z0-9._~%/:-]+\?[^\s'\"<>]+")
+_MAX_DEPTH = 32
+_DEEP_PLACEHOLDER = "<redacted: depth limit>"
+
+
+def redact_url(url: str) -> str:
+    """Rimuove i parametri di firma/credenziale dalla query di un URL.
+
+    Gli altri parametri non sensibili restano invariati. Se non c'è nulla da
+    rimuovere, l'URL torna identico (idempotente).
+    """
+    try:
+        parts = urlsplit(url)
+        if not parts.query:
+            return url
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+    except ValueError:
+        return url
+    kept: list[tuple[str, str]] = []
+    redacted = False
+    for key, value in pairs:
+        low = key.lower()
+        if low.startswith(_SENSITIVE_PREFIXES) or low in _SENSITIVE_KEYS:
+            redacted = True
+            continue
+        kept.append((key, value))
+    if not redacted:
+        return url
+    query = urlencode(kept, doseq=True)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
+def redact_urls(text: str) -> str:
+    """Applica ``redact_url`` a tutti gli URL http(s) o relativi con query in ``text``."""
+    return _URL_RE.sub(lambda match: redact_url(match.group(0)), text)
+
+
+def is_signed_url(url: str) -> bool:
+    """Indica se l'URL contiene parametri di firma/credenziale nella query.
+
+    Scelta prudente: considera sensibili anche ``key``/``token``/``expires``;
+    per URL pubblici con questi parametri il fallback TLS insicuro è disattivato.
+    """
+    return redact_url(url) != url
+
+
+def _sanitize_part(
+    value: Any,
+    memo: dict[int, Any],
+    depth: int = 0,
+) -> Any:
+    if isinstance(value, BaseException):
+        return redact_exception(value, memo)
+    if isinstance(value, str):
+        return redact_urls(value)
+    if depth >= _MAX_DEPTH:
+        return _DEEP_PLACEHOLDER
+    next_depth = depth + 1
+    obj_id = id(value)
+    if isinstance(value, list):
+        if obj_id in memo:
+            return memo[obj_id]
+        result_list: list[Any] = []
+        memo[obj_id] = result_list
+        result_list.extend(_sanitize_part(item, memo, next_depth) for item in value)
+        return result_list
+    if isinstance(value, dict):
+        if obj_id in memo:
+            return memo[obj_id]
+        result_dict: dict[Any, Any] = {}
+        memo[obj_id] = result_dict
+        for key, item in value.items():
+            result_dict[_sanitize_part(key, memo, next_depth)] = _sanitize_part(
+                item, memo, next_depth
+            )
+        return result_dict
+    if isinstance(value, tuple):
+        if obj_id in memo:
+            return memo[obj_id]
+        temp: list[Any] = []
+        memo[obj_id] = temp
+        temp.extend(_sanitize_part(item, memo, next_depth) for item in value)
+        result_tuple = tuple(temp)
+        memo[obj_id] = result_tuple
+        return result_tuple
+    return value
+
+
+def _redact_notes(exc: BaseException, memo: dict[int, Any]) -> list[str] | None:
+    notes = getattr(exc, "__notes__", None)
+    if not isinstance(notes, list):
+        return None
+    sanitized = _sanitize_part(list(notes), memo, 0)
+    if isinstance(sanitized, list):
+        return [str(note) for note in sanitized]
+    return [str(sanitized)]
+
+
+def redact_exception[E: BaseException](
+    exc: E,
+    _memo: dict[int, Any] | None = None,
+) -> E:
+    """Ritorna un'eccezione con URL firmati rimossi da messaggio e catena.
+
+    Pulisce ricorsivamente ``args``, ``__cause__``, ``__context__``, ``__notes__``
+    e i contenitori annidati (con gestione cicli e limite di profondità), così
+    anche ``repr`` e ``traceback.format_exception`` non espongono la firma.
+    Se il messaggio non contiene URL sensibili ritorna lo stesso oggetto.
+    """
+    memo: dict[int, Any] = {} if _memo is None else _memo
+    if id(exc) in memo and isinstance(memo[id(exc)], BaseException):
+        return cast(E, memo[id(exc)])
+    memo[id(exc)] = exc
+
+    if isinstance(exc, BaseExceptionGroup):
+        children = [_sanitize_part(child, memo, 0) for child in exc.exceptions]
+        if any(new is not old for new, old in zip(children, exc.exceptions, strict=True)):
+            try:
+                group = type(exc)(redact_urls(exc.message), children)
+                memo[id(exc)] = group
+                sanitized_notes = _redact_notes(exc, memo)
+                if sanitized_notes:
+                    group.__notes__ = sanitized_notes
+                return cast(E, group)
+            except Exception:
+                pass
+
+    new_args = tuple(_sanitize_part(arg, memo, 0) for arg in exc.args)
+    try:
+        exc.args = new_args
+    except Exception:
+        pass
+
+    notes = _redact_notes(exc, memo)
+    if notes is not None:
+        try:
+            exc.__notes__ = notes
+        except Exception:
+            pass
+
+    for attr in ("__cause__", "__context__"):
+        child = getattr(exc, attr, None)
+        if isinstance(child, BaseException):
+            sanitized_child = _sanitize_part(child, memo, 0)
+            if sanitized_child is not child:
+                try:
+                    setattr(exc, attr, sanitized_child)
+                except Exception:
+                    pass
+
+    raw = str(exc)
+    safe = redact_urls(raw)
+    if safe != raw:
+        try:
+            candidate = type(exc)(safe)
+            candidate.__cause__ = exc.__cause__
+            candidate.__context__ = exc.__context__
+            if notes:
+                candidate.__notes__ = list(notes)
+            memo[id(exc)] = candidate
+            return cast(E, candidate)
+        except Exception:
+            wrapped = RuntimeError(safe)
+            if notes:
+                wrapped.__notes__ = list(notes)
+            memo[id(exc)] = wrapped
+            return cast(E, wrapped)
+    return exc

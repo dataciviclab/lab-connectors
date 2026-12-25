@@ -34,6 +34,7 @@ import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import InsecureRequestWarning
 
+from lab_connectors.http.redact import is_signed_url, redact_exception, redact_url
 from lab_connectors.http.types import CircuitOpenError, HttpFallbackError, HttpResult
 
 logger = logging.getLogger("lab_connectors.http")
@@ -366,9 +367,13 @@ class HttpClient:
                 logger.warning(
                     "SSL error on %s %s (attempt %d) — fallback",
                     method_name,
-                    url,
+                    redact_url(url),
                     attempt + 1,
                 )
+                if is_signed_url(url):
+                    # Un URL firmato è una credenziale: niente verify=False,
+                    # curl -k o TLS 1.2 insicuro su errore certificato.
+                    return HttpResult(response=None, err=exc, ssl_fallback_used=False)
                 urllib3.disable_warnings(category=InsecureRequestWarning)
                 return ssl_fallback_fn(url, primary_exc, kwargs)
 
@@ -382,7 +387,7 @@ class HttpClient:
                     logger.info(
                         "Ultimo tentativo fallito per %s %s — riprovo con fallback proxy",
                         method_name,
-                        url,
+                        redact_url(url),
                     )
                     try:
                         kwargs["proxies"] = fallback_proxies
@@ -420,7 +425,7 @@ class HttpClient:
                 "HTTP %s on %s %s — retrying with fallback proxy",
                 blocked_status,
                 method_name,
-                url,
+                redact_url(url),
             )
             try:
                 kwargs["proxies"] = fallback_proxies
@@ -455,7 +460,7 @@ class HttpClient:
         # Circuit breaker check
         if self._circuit_should_block(url):
             host = self._netloc(url)
-            logger.warning("HEAD %s — skipped (circuit open for %s)", url, host)
+            logger.warning("HEAD %s — skipped (circuit open for %s)", redact_url(url), host)
             return HttpResult(
                 response=None,
                 err=CircuitOpenError(f"Circuit open for host {host}"),
@@ -503,8 +508,8 @@ class HttpClient:
             _head_fb = _exc
             logger.warning(
                 "Fallback HEAD (verify=False) fallito per %s: %s — catena",
-                url,
-                _exc,
+                redact_url(url),
+                redact_exception(_exc),
             )
         attempts_before: list[Exception] = [_head_fb] if _head_fb else []
         return self._run_fallback_chain(url, "HEAD", fallback_kwargs, primary_exc, attempts_before)
@@ -527,7 +532,7 @@ class HttpClient:
         # Circuit breaker check
         if self._circuit_should_block(url):
             host = self._netloc(url)
-            logger.warning("GET %s — skipped (circuit open for %s)", url, host)
+            logger.warning("GET %s — skipped (circuit open for %s)", redact_url(url), host)
             return HttpResult(
                 response=None,
                 err=CircuitOpenError(f"Circuit open for host {host}"),
@@ -556,6 +561,8 @@ class HttpClient:
         kwargs: dict[str, Any],
     ) -> HttpResult:
         """SSL fallback for GET — verify=False poi catena completa."""
+        if is_signed_url(url):
+            return HttpResult(response=None, err=primary_exc, ssl_fallback_used=False)
         fallback_kwargs = {k: v for k, v in kwargs.items() if k != "verify"}
         # Tentativo 1: verify=False
         _get_fb: Exception | None = None
@@ -571,8 +578,8 @@ class HttpClient:
             _get_fb = _exc
             logger.warning(
                 "Fallback GET (verify=False) fallito per %s: %s — catena",
-                url,
-                _exc,
+                redact_url(url),
+                redact_exception(_exc),
             )
         attempts_before: list[Exception] = [_get_fb] if _get_fb else []
         return self._run_fallback_chain(url, "GET", fallback_kwargs, primary_exc, attempts_before)
@@ -610,7 +617,7 @@ class HttpClient:
         # Circuit breaker check
         if self._circuit_should_block(url):
             host = self._netloc(url)
-            logger.warning("POST %s — skipped (circuit open for %s)", url, host)
+            logger.warning("POST %s — skipped (circuit open for %s)", redact_url(url), host)
             return HttpResult(
                 response=None,
                 err=CircuitOpenError(f"Circuit open for host {host}"),
@@ -641,6 +648,8 @@ class HttpClient:
         kwargs: dict[str, Any],
     ) -> HttpResult:
         """SSL fallback for POST — verify=False poi TLS 1.2 poi proxy."""
+        if is_signed_url(url):
+            return HttpResult(response=None, err=primary_exc, ssl_fallback_used=False)
         fallback_kwargs = {k: v for k, v in kwargs.items() if k != "verify"}
         # Tentativo 1: verify=False
         _post_fb: Exception | None = None
@@ -658,8 +667,8 @@ class HttpClient:
             _post_fb = _exc
             logger.warning(
                 "Fallback POST (verify=False) fallito per %s: %s — provo TLS 1.2",
-                url,
-                _exc,
+                redact_url(url),
+                redact_exception(_exc),
             )
         # Tentativo 2: TLS 1.2
         attempts_before: list[Exception] = [_post_fb] if _post_fb else []
@@ -669,7 +678,11 @@ class HttpClient:
             session.close()
             return HttpResult(response=resp, err=None, ssl_fallback_used=True)
         except requests.exceptions.RequestException as tls12_exc:
-            logger.warning("Fallback POST (TLS 1.2) fallito per %s: %s", url, tls12_exc)
+            logger.warning(
+                "Fallback POST (TLS 1.2) fallito per %s: %s",
+                redact_url(url),
+                redact_exception(tls12_exc),
+            )
             attempts_before.append(tls12_exc)
         # Tentativo 3: TLS 1.2 + proxy
         proxies = self._resolve_fallback_proxies()
@@ -687,7 +700,7 @@ class HttpClient:
                 session.close()
                 return HttpResult(response=resp, err=None, ssl_fallback_used=True)
             except requests.exceptions.RequestException as proxy_exc:
-                logger.warning("Fallback POST (TLS 1.2 + proxy) fallito per %s", url)
+                logger.warning("Fallback POST (TLS 1.2 + proxy) fallito per %s", redact_url(url))
                 attempts_before.append(proxy_exc)
         # Tentativo 4: curl -k (solo GET-like, per POST usiamo solo requests)
         return HttpResult(
@@ -732,6 +745,12 @@ class HttpClient:
 
     def _via_curl(self, url: str, timeout: int | None = None) -> HttpResult:
         """Download via curl -k -L."""
+        if is_signed_url(url):
+            return HttpResult(
+                response=None,
+                err=Exception("fallback curl disabilitato per URL firmato"),
+                ssl_fallback_used=False,
+            )
         curl = shutil.which("curl")
         if not curl:
             return HttpResult(
@@ -763,6 +782,12 @@ class HttpClient:
 
     def _via_urllib(self, url: str, timeout: int | None = None) -> HttpResult:
         """Download via urllib + TLSv1.2 + User-Agent random."""
+        if is_signed_url(url):
+            return HttpResult(
+                response=None,
+                err=Exception("fallback urllib disabilitato per URL firmato"),
+                ssl_fallback_used=False,
+            )
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -819,6 +844,8 @@ class HttpClient:
           4. curl -k
           5. urllib TLS 1.2
         """
+        if is_signed_url(url):
+            return HttpResult(response=None, err=primary_exc, ssl_fallback_used=False)
         fallback_kwargs = {k: v for k, v in kwargs.items() if k != "verify"}
 
         # --- 2: TLS 1.2 ---
@@ -832,8 +859,8 @@ class HttpClient:
             logger.warning(
                 "Fallback %s (TLS 1.2) fallito per %s: %s",
                 method,
-                url,
-                exc,
+                redact_url(url),
+                redact_exception(exc),
             )
             attempts_before.append(exc)
 
@@ -844,7 +871,7 @@ class HttpClient:
         logger.warning(
             "Fallback %s (TLS 1.2 + proxy) fallito per %s",
             method,
-            url,
+            redact_url(url),
         )
         if result.err:
             attempts_before.append(result.err)
@@ -853,7 +880,7 @@ class HttpClient:
         result = self._via_curl(url)
         if result.is_ok:
             return result
-        logger.warning("Fallback %s (curl) fallito per %s", method, url)
+        logger.warning("Fallback %s (curl) fallito per %s", method, redact_url(url))
         if result.err:
             attempts_before.append(result.err)
 
@@ -861,7 +888,7 @@ class HttpClient:
         result = self._via_urllib(url)
         if result.is_ok:
             return result
-        logger.warning("Fallback %s (urllib) fallito per %s", method, url)
+        logger.warning("Fallback %s (urllib) fallito per %s", method, redact_url(url))
         if result.err:
             attempts_before.append(result.err)
 
