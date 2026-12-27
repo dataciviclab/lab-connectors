@@ -293,20 +293,117 @@ def test_redact_exception_note_esterna_e_causa() -> None:
 
 
 def test_redact_exception_contenitori_ciclici_e_profondi() -> None:
-    cyclic_list: list[object] = []
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    cyclic_list: list[object] = [url]
     cyclic_list.append(cyclic_list)
     sanitized_list = redact_exception(RuntimeError("failed", cyclic_list))
     assert sanitized_list is not None
-    cyclic_dict: dict[str, object] = {}
+    assert "TOPSECRET" not in repr(sanitized_list.args)
+    cyclic_dict: dict[str, object] = {"url": url}
     cyclic_dict["self"] = cyclic_dict
     sanitized_dict = redact_exception(RuntimeError("failed", cyclic_dict))
     assert sanitized_dict is not None
+    assert "TOPSECRET" not in repr(sanitized_dict.args)
 
     deep: object = "leaf"
     for _ in range(50):
         deep = [deep]
     sanitized_deep = redact_exception(RuntimeError("failed", deep))
     assert sanitized_deep is not None
+    assert "<redacted: depth limit>" in repr(sanitized_deep.args)
+
+    deep_secret: object = url
+    for _ in range(50):
+        deep_secret = [deep_secret]
+    sanitized_deep_secret = redact_exception(RuntimeError("failed", deep_secret))
+    assert "TOPSECRET" not in repr(sanitized_deep_secret.args)
+    assert "<redacted: depth limit>" in repr(sanitized_deep_secret.args)
+
+
+def test_redact_exception_note_tuple_manuale() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    exc = RuntimeError("failed")
+    exc.__notes__ = (f"nota {url}",)
+    sanitized = redact_exception(exc)
+    assert "TOPSECRET" not in repr(sanitized.__notes__)
+    assert "TOPSECRET" not in "".join(traceback.format_exception(sanitized))
+
+
+@pytest.mark.parametrize("top_is_oserror", [False, True])
+def test_redact_exception_ciclo_con_oserror_e_firma(top_is_oserror: bool) -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    oserror = OSError(2, "boom", url)
+    other = RuntimeError("failed")
+    oserror.__cause__ = other
+    other.__cause__ = oserror
+    exc = oserror if top_is_oserror else other
+    sanitized = redact_exception(exc)
+    text = "".join(traceback.format_exception(sanitized))
+    assert "TOPSECRET" not in text
+    assert "TOPSECRET" not in repr(sanitized)
+    if top_is_oserror:
+        assert isinstance(sanitized, OSError)
+
+
+def test_redact_exception_oserror_attributi_testuali() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    exc = OSError(2, f"strerror {url}", url, None, f"second {url}")
+    sanitized = redact_exception(exc)
+    assert "TOPSECRET" not in str(sanitized)
+    assert "TOPSECRET" not in repr(sanitized)
+    assert "TOPSECRET" not in "".join(traceback.format_exception(sanitized))
+
+
+def test_redact_exception_ricrea_exception_group_preservando_causa() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    cause = ValueError(f"causa {url}")
+    try:
+        raise ExceptionGroup(f"gruppo {url}", [ValueError(f"figlio {url}")]) from cause
+    except ExceptionGroup as exc:
+        sanitized = redact_exception(exc)
+    assert "TOPSECRET" not in repr(sanitized)
+    assert sanitized.__cause__ is not None
+    assert "TOPSECRET" not in repr(sanitized.__cause__)
+    text = "".join(traceback.format_exception(sanitized))
+    assert "TOPSECRET" not in text
+
+
+def test_redact_exception_fallback_preserva_causa() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class StubbornError(Exception):
+        def __init__(self, msg: str, required: str) -> None:
+            super().__init__(msg)
+            self.raw = msg
+            self.required = required
+
+        def __str__(self) -> str:
+            return f"stubborn {self.raw}"
+
+    exc = StubbornError.__new__(StubbornError)
+    exc.raw = f"stubborn {url}"
+    exc.required = "keep"
+    exc.args = (f"outer {url}",)
+    exc.__cause__ = ValueError(f"inner {url}")
+    sanitized = redact_exception(exc)
+    assert isinstance(sanitized, RuntimeError)
+    assert "TOPSECRET" not in str(sanitized)
+    assert sanitized.__cause__ is not None
+    assert "TOPSECRET" not in repr(sanitized.__cause__)
+    assert "TOPSECRET" not in "".join(traceback.format_exception(sanitized))
+
+
+def test_redact_exception_catena_cause_molto_lunga() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    exc: BaseException = ValueError(f"leaf {url}")
+    for index in range(1000):
+        parent = RuntimeError(f"level {index}" + (f" {url}" if index in (0, 500) else ""))
+        parent.__cause__ = exc
+        exc = parent
+    sanitized = redact_exception(exc)
+    text = "".join(traceback.format_exception(sanitized))
+    assert "TOPSECRET" not in text
+    assert "<redacted: depth limit>" in text
 
 
 def test_redact_exception_preserva_note_quando_ricrea() -> None:

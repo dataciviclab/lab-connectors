@@ -76,7 +76,7 @@ def _sanitize_part(
     depth: int = 0,
 ) -> Any:
     if isinstance(value, BaseException):
-        return redact_exception(value, memo)
+        return redact_exception(value, memo, depth)
     if isinstance(value, str):
         return redact_urls(value)
     if depth >= _MAX_DEPTH:
@@ -112,19 +112,60 @@ def _sanitize_part(
     return value
 
 
-def _redact_notes(exc: BaseException, memo: dict[int, Any]) -> list[str] | None:
+def _redact_notes(exc: BaseException, memo: dict[int, Any], depth: int = 0) -> list[str] | None:
     notes = getattr(exc, "__notes__", None)
-    if not isinstance(notes, list):
+    if isinstance(notes, str):
+        notes = [notes]
+    if not isinstance(notes, (list, tuple)):
         return None
-    sanitized = _sanitize_part(list(notes), memo, 0)
+    sanitized = _sanitize_part(list(notes), memo, depth)
     if isinstance(sanitized, list):
         return [str(note) for note in sanitized]
-    return [str(sanitized)]
+    return None
+
+
+def _copy_sanitized_links(
+    source: BaseException,
+    target: BaseException,
+    memo: dict[int, Any],
+    depth: int,
+) -> None:
+    """Copia ``__cause__``/``__context__`` sanitizzando la catena."""
+    for attr in ("__cause__", "__context__"):
+        child = getattr(source, attr, None)
+        if isinstance(child, BaseException):
+            sanitized_child = _sanitize_part(child, memo, depth + 1)
+            try:
+                setattr(target, attr, sanitized_child)
+            except Exception:
+                pass
+    try:
+        target.__suppress_context__ = source.__suppress_context__
+    except Exception:
+        pass
+
+
+def _sanitize_oserror_attrs(exc: BaseException) -> None:
+    """Redige gli attributi testuali di ``OSError`` non derivati da ``args``.
+
+    ``OSError`` conserva ``filename``/``filename2``/``strerror`` separati:
+    modificare solo ``args`` lascia la firma in ``str(exc)`` e nel traceback.
+    """
+    for attr in ("filename", "filename2", "strerror"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, str):
+            safe_value = redact_urls(value)
+            if safe_value != value:
+                try:
+                    setattr(exc, attr, safe_value)
+                except Exception:
+                    pass
 
 
 def redact_exception[E: BaseException](
     exc: E,
     _memo: dict[int, Any] | None = None,
+    _depth: int = 0,
 ) -> E:
     """Ritorna un'eccezione con URL firmati rimossi da messaggio e catena.
 
@@ -133,31 +174,39 @@ def redact_exception[E: BaseException](
     anche ``repr`` e ``traceback.format_exception`` non espongono la firma.
     Se il messaggio non contiene URL sensibili ritorna lo stesso oggetto.
     """
+    if _depth > _MAX_DEPTH:
+        return cast(E, RuntimeError(_DEEP_PLACEHOLDER))
     memo: dict[int, Any] = {} if _memo is None else _memo
     if id(exc) in memo and isinstance(memo[id(exc)], BaseException):
         return cast(E, memo[id(exc)])
     memo[id(exc)] = exc
 
     if isinstance(exc, BaseExceptionGroup):
-        children = [_sanitize_part(child, memo, 0) for child in exc.exceptions]
-        if any(new is not old for new, old in zip(children, exc.exceptions, strict=True)):
+        children = [_sanitize_part(child, memo, _depth + 1) for child in exc.exceptions]
+        message = redact_urls(exc.message)
+        changed = message != exc.message or any(
+            new is not old for new, old in zip(children, exc.exceptions, strict=True)
+        )
+        if changed:
             try:
-                group = type(exc)(redact_urls(exc.message), children)
+                group = type(exc)(message, children)
                 memo[id(exc)] = group
-                sanitized_notes = _redact_notes(exc, memo)
+                sanitized_notes = _redact_notes(exc, memo, _depth + 1)
                 if sanitized_notes:
                     group.__notes__ = sanitized_notes
+                _copy_sanitized_links(exc, group, memo, _depth)
                 return cast(E, group)
             except Exception:
                 pass
 
-    new_args = tuple(_sanitize_part(arg, memo, 0) for arg in exc.args)
+    new_args = tuple(_sanitize_part(arg, memo, _depth + 1) for arg in exc.args)
     try:
         exc.args = new_args
     except Exception:
         pass
+    _sanitize_oserror_attrs(exc)
 
-    notes = _redact_notes(exc, memo)
+    notes = _redact_notes(exc, memo, _depth + 1)
     if notes is not None:
         try:
             exc.__notes__ = notes
@@ -167,7 +216,7 @@ def redact_exception[E: BaseException](
     for attr in ("__cause__", "__context__"):
         child = getattr(exc, attr, None)
         if isinstance(child, BaseException):
-            sanitized_child = _sanitize_part(child, memo, 0)
+            sanitized_child = _sanitize_part(child, memo, _depth + 1)
             if sanitized_child is not child:
                 try:
                     setattr(exc, attr, sanitized_child)
@@ -179,14 +228,28 @@ def redact_exception[E: BaseException](
     if safe != raw:
         try:
             candidate = type(exc)(safe)
-            candidate.__cause__ = exc.__cause__
-            candidate.__context__ = exc.__context__
+            for attr in ("__cause__", "__context__"):
+                child = getattr(exc, attr, None)
+                if isinstance(child, BaseException):
+                    setattr(candidate, attr, child)
+            try:
+                candidate.__suppress_context__ = exc.__suppress_context__
+            except Exception:
+                pass
             if notes:
                 candidate.__notes__ = list(notes)
             memo[id(exc)] = candidate
             return cast(E, candidate)
         except Exception:
             wrapped = RuntimeError(safe)
+            for attr in ("__cause__", "__context__"):
+                child = getattr(exc, attr, None)
+                if isinstance(child, BaseException):
+                    setattr(wrapped, attr, child)
+            try:
+                wrapped.__suppress_context__ = exc.__suppress_context__
+            except Exception:
+                pass
             if notes:
                 wrapped.__notes__ = list(notes)
             memo[id(exc)] = wrapped
