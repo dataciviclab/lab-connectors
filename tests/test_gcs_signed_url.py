@@ -67,8 +67,15 @@ def _patch_signing_builders(monkeypatch) -> list[tuple[str, str]]:
 def test_signed_url_passa_ttl_signer_e_credenziali(monkeypatch) -> None:
     seen: dict[str, object] = {}
 
-    def fake(uri: str, *, ttl: int, signer: str, credentials: object | None = None) -> str:
-        seen.update(uri=uri, ttl=ttl, signer=signer, credentials=credentials)
+    def fake(
+        uri: str,
+        *,
+        ttl: int,
+        signer: str,
+        method: str = "GET",
+        credentials: object | None = None,
+    ) -> str:
+        seen.update(uri=uri, ttl=ttl, signer=signer, method=method, credentials=credentials)
         return "https://storage.googleapis.com/bucket/a.parquet?sig"
 
     monkeypatch.setattr(gcs_paths, "_generate_signed_url_v4", fake)
@@ -83,15 +90,49 @@ def test_signed_url_passa_ttl_signer_e_credenziali(monkeypatch) -> None:
         "uri": "gs://bucket/a.parquet",
         "ttl": 120,
         "signer": "sa@example.com",
+        "method": "GET",
         "credentials": creds,
     }
+
+
+@pytest.mark.contract
+def test_signed_url_firma_metodo_http_esplicito(monkeypatch) -> None:
+    seen: list[str] = []
+
+    def fake(
+        uri: str,
+        *,
+        ttl: int,
+        signer: str,
+        method: str = "GET",
+        credentials: object | None = None,
+    ) -> str:
+        seen.append(method)
+        return "https://signed"
+
+    monkeypatch.setattr(gcs_paths, "_generate_signed_url_v4", fake)
+
+    assert signed_url("gs://bucket/a.parquet", signer="sa@example.com", method="head") == (
+        "https://signed"
+    )
+    assert seen == ["HEAD"]
+
+    with pytest.raises(ValueError, match="Metodo URL firmato non supportato"):
+        signed_url("gs://bucket/a.parquet", signer="sa@example.com", method="POST")
 
 
 @pytest.mark.policy
 def test_signed_url_legge_env_e_default(monkeypatch) -> None:
     seen: list[tuple[int, str]] = []
 
-    def fake(uri: str, *, ttl: int, signer: str, credentials: object | None = None) -> str:
+    def fake(
+        uri: str,
+        *,
+        ttl: int,
+        signer: str,
+        method: str = "GET",
+        credentials: object | None = None,
+    ) -> str:
         seen.append((ttl, signer))
         return "https://signed"
 
@@ -258,23 +299,63 @@ def test_signing_context_cache_is_per_thread(monkeypatch) -> None:
 
 @pytest.mark.contract
 def test_clean_url_firma_clean_e_lascia_pubblico_mart(monkeypatch) -> None:
-    signed: list[tuple[str, int | None]] = []
+    signed: list[tuple[str, int | None, str]] = []
 
-    def fake_signed(uri: str, *, ttl: int | None = None, **_kwargs: object) -> str:
-        signed.append((uri, ttl))
+    def fake_signed(
+        uri: str,
+        *,
+        ttl: int | None = None,
+        method: str = "GET",
+        **_kwargs: object,
+    ) -> str:
+        signed.append((uri, ttl, method))
         return "https://signed"
 
     monkeypatch.setattr(gcs_paths, "signed_url", fake_signed)
 
     assert clean_url("gs://dataciviclab-clean/demo/a.parquet", ttl=60) == "https://signed"
-    assert signed == [("gs://dataciviclab-clean/demo/a.parquet", 60)]
+    assert signed == [("gs://dataciviclab-clean/demo/a.parquet", 60, "GET")]
+
+    assert clean_url("gs://dataciviclab-clean/demo/a.parquet", method="HEAD") == "https://signed"
+    assert signed[-1] == ("gs://dataciviclab-clean/demo/a.parquet", None, "HEAD")
 
     mart = clean_url("gs://dataciviclab-mart/demo/a.parquet")
     assert mart == "https://storage.googleapis.com/dataciviclab-mart/demo/a.parquet"
-    assert len(signed) == 1
+    assert len(signed) == 2
 
     with pytest.raises(ValueError, match="bucket non gestito"):
         clean_url("gs://altro-bucket/demo/a.parquet")
+
+
+@pytest.mark.contract
+def test_generate_signed_url_v4_passa_il_metodo_al_blob(monkeypatch) -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeBlob:
+        def generate_signed_url(self, **kwargs: object) -> str:
+            calls.append(kwargs)
+            return "https://signed"
+
+    class FakeBucket:
+        def blob(self, key: str) -> FakeBlob:
+            assert key == "a.parquet"
+            return FakeBlob()
+
+    class FakeClient:
+        def bucket(self, name: str) -> FakeBucket:
+            assert name == "bucket"
+            return FakeBucket()
+
+    monkeypatch.setattr(
+        gcs_paths, "_default_signing_context", lambda signer: (object(), FakeClient())
+    )
+
+    result = gcs_paths._generate_signed_url_v4(
+        "gs://bucket/a.parquet", ttl=60, signer="sa@example.com", method="HEAD"
+    )
+
+    assert result == "https://signed"
+    assert calls == [{"version": "v4", "expiration": 60, "method": "HEAD"}]
 
 
 @pytest.mark.gcs

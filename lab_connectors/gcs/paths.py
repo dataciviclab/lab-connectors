@@ -37,6 +37,7 @@ _SOURCE_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 _TARGET_SCOPE = "https://www.googleapis.com/auth/devstorage.read_only"
 _ADC_FILENAME = "application_default_credentials.json"
 _SIGNING_LOCAL = threading.local()
+_ALLOWED_SIGNED_METHODS = ("GET", "HEAD")
 
 # ---------------------------------------------------------------------------
 # Caricamento contratto (lazy, thread-safe)
@@ -233,6 +234,16 @@ def _signed_url_ttl(ttl: int | None) -> int:
     return seconds
 
 
+def _signed_url_method(method: str) -> str:
+    normalized = method.upper()
+    if normalized not in _ALLOWED_SIGNED_METHODS:
+        raise ValueError(
+            f"Metodo URL firmato non supportato: {method!r} "
+            f"(ammessi: {', '.join(_ALLOWED_SIGNED_METHODS)})"
+        )
+    return normalized
+
+
 def _adc_file_path() -> str | None:
     """Percorso del file ADC locale (env esplicito o configurazione gcloud).
 
@@ -350,6 +361,7 @@ def _generate_signed_url_v4(
     *,
     ttl: int,
     signer: str,
+    method: str = "GET",
     credentials: Any | None = None,
 ) -> str:
     bucket_name, key = parse_gs_url(uri)
@@ -360,7 +372,9 @@ def _generate_signed_url_v4(
     else:
         _, client = _default_signing_context(signer)
     blob = client.bucket(bucket_name).blob(key)
-    return str(blob.generate_signed_url(version="v4", expiration=ttl, method="GET"))
+    return str(
+        blob.generate_signed_url(version="v4", expiration=ttl, method=_signed_url_method(method))
+    )
 
 
 def signed_url(
@@ -368,6 +382,7 @@ def signed_url(
     *,
     ttl: int | None = None,
     signer: str | None = None,
+    method: str = "GET",
     credentials: Any | None = None,
 ) -> str:
     """URL HTTPS V4 firmato per un oggetto GCS privato.
@@ -375,19 +390,22 @@ def signed_url(
     La firma avviene via IAM Credentials ``signBlob`` usando l'ADC (utente
     locale o credenziale WIF) e impersonando la ``signer`` SA. Non usa chiavi
     statiche. ``ttl`` è in secondi (default: ``DCL_GCS_SIGNED_URL_TTL`` oppure
-    ``DEFAULT_SIGNED_URL_TTL``; massimo V4: 7 giorni).
+    ``DEFAULT_SIGNED_URL_TTL``; massimo V4: 7 giorni). ``method`` è il metodo
+    HTTP incluso nella firma (``GET`` o ``HEAD``): l'URL va usato con lo stesso
+    metodo.
 
     Args:
         uri: URI ``gs://bucket/key`` (niente glob).
         ttl: Durata in secondi; se ``None`` legge l'ambiente o il default.
         signer: Email SA che firma; se ``None`` legge ``DCL_GCS_SIGNER``.
+        method: Metodo HTTP da firmare (``GET`` default, oppure ``HEAD``).
         credentials: Credenziali ``Signing`` opzionali (test/integrazione).
 
     Returns:
         URL HTTPS firmato leggibile da DuckDB.
 
     Raises:
-        ValueError: URI non valido, glob, signer/TTL mancante o fuori range.
+        ValueError: URI non valido, glob, signer/TTL/metodo mancante o non valido.
         RuntimeError: extra ``gcs`` assente o ADC non disponibile.
 
     """
@@ -400,6 +418,7 @@ def signed_url(
         uri,
         ttl=_signed_url_ttl(ttl),
         signer=_signer_name(signer),
+        method=_signed_url_method(method),
         credentials=credentials,
     )
 
@@ -409,20 +428,21 @@ def clean_url(
     *,
     ttl: int | None = None,
     signer: str | None = None,
+    method: str = "GET",
     credentials: Any | None = None,
 ) -> str:
     """URL per un oggetto: firmato se CLEAN, pubblico se MART.
 
     ``clean`` non è più leggibile in anonimo: un file singolo richiede un URL
-    V4 firmato (``signed_url``). ``mart`` resta pubblico e non viene firmato.
-    Bucket diversi da clean/mart sollevano ``ValueError`` (per il bucket di
-    prova usare ``signed_url`` direttamente).
+    V4 firmato (``signed_url``) con il metodo HTTP che verrà usato. ``mart``
+    resta pubblico e non viene firmato. Bucket diversi da clean/mart sollevano
+    ``ValueError`` (per il bucket di prova usare ``signed_url`` direttamente).
     """
     bucket, _ = parse_gs_url(uri)
     if bucket == MART_BUCKET:
         return public_url(uri)
     if bucket == CLEAN_BUCKET:
-        return signed_url(uri, ttl=ttl, signer=signer, credentials=credentials)
+        return signed_url(uri, ttl=ttl, signer=signer, method=method, credentials=credentials)
     raise ValueError(
         f"clean_url: bucket non gestito {bucket!r} (attesi {CLEAN_BUCKET!r} o {MART_BUCKET!r})"
     )
