@@ -162,6 +162,77 @@ def _sanitize_oserror_attrs(exc: BaseException) -> None:
                     pass
 
 
+def _replace_reference(value: Any, old: BaseException, new: BaseException, seen: set[int]) -> Any:
+    """Sostituisce i riferimenti a ``old`` con ``new`` in eccezioni e contenitori.
+
+    Serve dopo la ricreazione di un ``ExceptionGroup``: un figlio può avere
+    ``__cause__``/``__context__`` verso il gruppo padre originale, ancora non
+    sanitizzato. La sostituzione avviene in place su eccezioni/liste/dict e
+    ricostruisce le tuple, con protezione dai cicli.
+    """
+    if value is old:
+        return new
+    if isinstance(value, BaseException):
+        oid = id(value)
+        if oid in seen:
+            return value
+        seen.add(oid)
+        if value.args:
+            replaced_args = tuple(_replace_reference(arg, old, new, seen) for arg in value.args)
+            if any(
+                new_arg is not old_arg
+                for new_arg, old_arg in zip(replaced_args, value.args, strict=True)
+            ):
+                try:
+                    value.args = replaced_args
+                except Exception:
+                    pass
+        notes = getattr(value, "__notes__", None)
+        if isinstance(notes, (list, tuple)):
+            replaced_notes = [_replace_reference(note, old, new, seen) for note in notes]
+            if any(
+                new_note is not old_note
+                for new_note, old_note in zip(replaced_notes, notes, strict=True)
+            ):
+                try:
+                    value.__notes__ = replaced_notes
+                except Exception:
+                    pass
+        for attr in ("__cause__", "__context__"):
+            child = getattr(value, attr, None)
+            if child is old:
+                try:
+                    setattr(value, attr, new)
+                except Exception:
+                    pass
+            elif isinstance(child, BaseException):
+                _replace_reference(child, old, new, seen)
+        return value
+    if isinstance(value, (list, dict, tuple)):
+        oid = id(value)
+        if oid in seen:
+            return value
+        seen.add(oid)
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                if item is old:
+                    value[index] = new
+                else:
+                    value[index] = _replace_reference(item, old, new, seen)
+            return value
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                new_key = new if key is old else _replace_reference(key, old, new, seen)
+                new_item = new if item is old else _replace_reference(item, old, new, seen)
+                if new_key is not key or new_item is not item:
+                    del value[key]
+                    value[new_key] = new_item
+            return value
+        items = [new if item is old else _replace_reference(item, old, new, seen) for item in value]
+        return tuple(items)
+    return value
+
+
 def redact_exception[E: BaseException](
     exc: E,
     _memo: dict[int, Any] | None = None,
@@ -191,6 +262,9 @@ def redact_exception[E: BaseException](
             try:
                 group = type(exc)(message, children)
                 memo[id(exc)] = group
+                seen: set[int] = set()
+                for child in children:
+                    _replace_reference(child, exc, group, seen)
                 sanitized_notes = _redact_notes(exc, memo, _depth + 1)
                 if sanitized_notes:
                     group.__notes__ = sanitized_notes

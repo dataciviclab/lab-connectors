@@ -323,6 +323,9 @@ def test_clean_url_firma_clean_e_lascia_pubblico_mart(monkeypatch) -> None:
     assert mart == "https://storage.googleapis.com/dataciviclab-mart/demo/a.parquet"
     assert len(signed) == 2
 
+    with pytest.raises(ValueError, match="Metodo URL firmato non supportato"):
+        clean_url("gs://dataciviclab-mart/demo/a.parquet", method="POST")
+
     with pytest.raises(ValueError, match="bucket non gestito"):
         clean_url("gs://altro-bucket/demo/a.parquet")
 

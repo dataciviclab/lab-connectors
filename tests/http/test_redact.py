@@ -368,6 +368,23 @@ def test_redact_exception_ricrea_exception_group_preservando_causa() -> None:
     assert "TOPSECRET" not in text
 
 
+@pytest.mark.parametrize("attr", ["__cause__", "__context__"])
+def test_redact_exception_exception_group_ciclo_figlio_padre(attr: str) -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        raise ValueError("child " + url)
+    except ValueError as child:
+        group = ExceptionGroup("group " + url, [child])
+        setattr(child, attr, group)
+        sanitized = redact_exception(group)
+    assert "TOPSECRET" not in repr(sanitized)
+    text = "".join(traceback.format_exception(sanitized))
+    assert "TOPSECRET" not in text
+    child_sanitized = sanitized.exceptions[0]
+    assert getattr(child_sanitized, attr) is sanitized
+    assert "TOPSECRET" not in repr(getattr(child_sanitized, attr))
+
+
 def test_redact_exception_fallback_preserva_causa() -> None:
     url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
 

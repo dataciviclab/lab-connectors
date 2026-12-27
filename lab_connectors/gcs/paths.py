@@ -439,6 +439,7 @@ def clean_url(
     ``ValueError`` (per il bucket di prova usare ``signed_url`` direttamente).
     """
     bucket, _ = parse_gs_url(uri)
+    method = _signed_url_method(method)
     if bucket == MART_BUCKET:
         return public_url(uri)
     if bucket == CLEAN_BUCKET:
