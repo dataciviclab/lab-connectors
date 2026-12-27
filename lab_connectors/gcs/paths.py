@@ -16,10 +16,12 @@ Usage::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import threading
+import warnings
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
@@ -253,7 +255,7 @@ def _adc_file_path() -> str | None:
     """
     explicit = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if explicit:
-        return explicit if os.path.isfile(explicit) else None
+        return explicit
     config_dir = os.environ.get("CLOUDSDK_CONFIG", "").strip()
     if not config_dir:
         if os.name == "nt":
@@ -282,9 +284,11 @@ def _load_source_credentials() -> Any:
     try:
         adc_path = _adc_file_path()
         if adc_path is not None:
-            credentials, _ = google.auth.load_credentials_from_file(
-                adc_path, scopes=list(_SOURCE_SCOPES)
-            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                credentials, _ = google.auth.load_credentials_from_file(
+                    adc_path, scopes=list(_SOURCE_SCOPES)
+                )
             return credentials
         credentials, _ = google.auth.default(scopes=list(_SOURCE_SCOPES))
         return credentials
@@ -320,8 +324,28 @@ def _build_signing_client(credentials: Any) -> Any:
     return storage.Client(credentials=credentials, project="")
 
 
-def _signing_cache() -> dict[str, tuple[Any, Any]]:
-    cache: dict[str, tuple[Any, Any]] | None = getattr(_SIGNING_LOCAL, "contexts", None)
+def _adc_fingerprint() -> tuple[Any, ...]:
+    """Impronta della sorgente ADC: percorso + contenuto del file.
+
+    Il contenuto (hash) intercetta anche una sostituzione dello stesso file a
+    parità di dimensione e timestamp; il percorso distingue il cambio di
+    ``GOOGLE_APPLICATION_CREDENTIALS``. Senza file (metadata/WIF) la sorgente
+    è ``default``.
+    """
+    path = _adc_file_path()
+    if path is None:
+        return ("default",)
+    try:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ("unreadable", path)
+    return ("file", path, digest)
+
+
+def _signing_cache() -> dict[str, tuple[tuple[Any, ...], Any, Any]]:
+    cache: dict[str, tuple[tuple[Any, ...], Any, Any]] | None = getattr(
+        _SIGNING_LOCAL, "contexts", None
+    )
     if cache is None:
         cache = {}
         _SIGNING_LOCAL.contexts = cache
@@ -329,25 +353,53 @@ def _signing_cache() -> dict[str, tuple[Any, Any]]:
 
 
 def _clear_signing_cache() -> None:
-    cache: dict[str, tuple[Any, Any]] | None = getattr(_SIGNING_LOCAL, "contexts", None)
+    cache: dict[str, tuple[tuple[Any, ...], Any, Any]] | None = getattr(
+        _SIGNING_LOCAL, "contexts", None
+    )
     if cache is not None:
         cache.clear()
+
+
+def _evict_signing_context(signer: str) -> None:
+    cache: dict[str, tuple[tuple[Any, ...], Any, Any]] | None = getattr(
+        _SIGNING_LOCAL, "contexts", None
+    )
+    if cache is not None:
+        cache.pop(signer, None)
+
+
+def _is_refresh_error(exc: BaseException) -> bool:
+    """Restituisce True se ``exc`` (o la sua catena) è un ``RefreshError``."""
+    try:
+        from google.auth.exceptions import RefreshError
+    except ImportError:
+        return False
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, RefreshError):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _default_signing_context(signer: str) -> tuple[Any, Any]:
     """``(ImpersonatedCredentials, storage.Client)`` cachati per thread e signer.
 
-    Evita di ricaricare l'ADC/impersonare a ogni URL mantenendo credenziali e
-    client separati per thread (nessuna condivisione di stato di refresh).
+    La cache si invalida da sola se cambia il percorso o il contenuto del file
+    ADC (impronta): un processo lungo non può continuare a firmare con
+    un'identità vecchia. Credenziali e client restano per-thread.
     """
     cache = _signing_cache()
+    fingerprint = _adc_fingerprint()
     cached = cache.get(signer)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1], cached[2]
     source = _load_source_credentials()
     credentials = _build_signing_credentials(source, signer)
     client = _build_signing_client(credentials)
-    cache[signer] = (credentials, client)
+    cache[signer] = (fingerprint, credentials, client)
     return credentials, client
 
 
@@ -367,14 +419,24 @@ def _generate_signed_url_v4(
     bucket_name, key = parse_gs_url(uri)
     if not bucket_name or not key:
         raise ValueError(f"signed_url: URI gs:// incompleto: {uri}")
+    used_cache = credentials is None
     if credentials is not None:
         client = _build_signing_client(credentials)
     else:
         _, client = _default_signing_context(signer)
     blob = client.bucket(bucket_name).blob(key)
-    return str(
-        blob.generate_signed_url(version="v4", expiration=ttl, method=_signed_url_method(method))
-    )
+    try:
+        return str(
+            blob.generate_signed_url(
+                version="v4", expiration=ttl, method=_signed_url_method(method)
+            )
+        )
+    except Exception as exc:
+        if used_cache and _is_refresh_error(exc):
+            # Credenziali revocate/scadute: mai riusare la voce vecchia in
+            # silenzio; la chiamata successiva ricarica l'ADC.
+            _evict_signing_context(signer)
+        raise
 
 
 def signed_url(

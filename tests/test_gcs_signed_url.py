@@ -297,6 +297,148 @@ def test_signing_context_cache_is_per_thread(monkeypatch) -> None:
     assert worker_result[0][1] is not main[1]
 
 
+@pytest.mark.regression
+def test_signing_cache_ricarica_su_cambio_percorso_adc(monkeypatch, tmp_path) -> None:
+    adc_a = tmp_path / "a.json"
+    adc_b = tmp_path / "b.json"
+    adc_a.write_text("A", encoding="utf-8")
+    adc_b.write_text("B", encoding="utf-8")
+    built = _patch_signing_builders(monkeypatch)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc_a))
+
+    first = gcs_paths._default_signing_context("sa@example.com")
+    assert gcs_paths._default_signing_context("sa@example.com")[0] is first[0]
+    assert len(built) == 2
+
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc_b))
+    second = gcs_paths._default_signing_context("sa@example.com")
+    assert second[0] is not first[0]
+    assert second[1] is not first[1]
+    assert len(built) == 4
+
+
+@pytest.mark.regression
+def test_signing_cache_rileva_file_adc_sostituito_stessi_metadati(monkeypatch, tmp_path) -> None:
+    adc = tmp_path / "adc.json"
+    adc.write_bytes(b"AAAA")
+    os.utime(adc, (1_700_000_000, 1_700_000_000))
+    built = _patch_signing_builders(monkeypatch)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+
+    first = gcs_paths._default_signing_context("sa@example.com")
+    stat_before = adc.stat()
+
+    adc.write_bytes(b"BBBB")  # stessa dimensione
+    os.utime(adc, (1_700_000_000, 1_700_000_000))  # stesso timestamp
+    stat_after = adc.stat()
+    assert stat_before.st_size == stat_after.st_size
+    assert stat_before.st_mtime == stat_after.st_mtime
+
+    second = gcs_paths._default_signing_context("sa@example.com")
+    assert second[0] is not first[0]
+    assert len(built) == 4
+
+
+@pytest.mark.regression
+def test_signing_cache_cambia_identita_su_contenuto_adc(monkeypatch, tmp_path) -> None:
+    adc = tmp_path / "adc.json"
+    adc.write_text('{"client_email": "a@example.com"}', encoding="utf-8")
+    os.utime(adc, (1_700_000_000, 1_700_000_000))
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+    monkeypatch.setattr(gcs_paths, "_load_source_credentials", lambda: adc.read_text())
+    monkeypatch.setattr(
+        gcs_paths, "_build_signing_credentials", lambda source, signer: ("creds", source)
+    )
+    monkeypatch.setattr(
+        gcs_paths, "_build_signing_client", lambda credentials: ("client", credentials)
+    )
+
+    first = gcs_paths._default_signing_context("sa@example.com")
+    assert first[0] == ("creds", '{"client_email": "a@example.com"}')
+
+    adc.write_text('{"client_email": "b@example.com"}', encoding="utf-8")
+    os.utime(adc, (1_700_000_000, 1_700_000_000))
+    second = gcs_paths._default_signing_context("sa@example.com")
+    assert second[0] == ("creds", '{"client_email": "b@example.com"}')
+    assert second[0] is not first[0]
+    assert second[1] is not first[1]
+
+
+@pytest.mark.regression
+def test_signing_cache_scarta_su_refresh_error_e_ricarica(monkeypatch, tmp_path) -> None:
+    pytest.importorskip("google.auth.exceptions")
+    from google.auth.exceptions import RefreshError
+
+    adc = tmp_path / "adc.json"
+    adc.write_text("A", encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+
+    builds: list[int] = []
+    attempts: list[int] = []
+
+    class FakeBlob:
+        def __init__(self, index: int) -> None:
+            self.index = index
+
+        def generate_signed_url(self, **kwargs: object) -> str:
+            attempts.append(self.index)
+            if self.index == 1:
+                raise RefreshError("invalid_grant")
+            return "https://signed"
+
+    class FakeBucket:
+        def __init__(self, index: int) -> None:
+            self.index = index
+
+        def blob(self, key: str) -> FakeBlob:
+            return FakeBlob(self.index)
+
+    class FakeClient:
+        def __init__(self, index: int) -> None:
+            self.index = index
+
+        def bucket(self, name: str) -> FakeBucket:
+            return FakeBucket(self.index)
+
+    def fake_client(credentials: object) -> FakeClient:
+        builds.append(len(builds) + 1)
+        return FakeClient(len(builds))
+
+    monkeypatch.setattr(gcs_paths, "_load_source_credentials", lambda: object())
+    monkeypatch.setattr(gcs_paths, "_build_signing_credentials", lambda source, signer: object())
+    monkeypatch.setattr(gcs_paths, "_build_signing_client", fake_client)
+
+    with pytest.raises(RefreshError):
+        gcs_paths._generate_signed_url_v4("gs://bucket/a.parquet", ttl=60, signer="sa@example.com")
+    assert len(builds) == 1
+
+    assert (
+        gcs_paths._generate_signed_url_v4("gs://bucket/a.parquet", ttl=60, signer="sa@example.com")
+        == "https://signed"
+    )
+    assert len(builds) == 2
+    assert attempts == [1, 2]
+
+
+@pytest.mark.policy
+def test_load_source_credentials_sopprime_deprecation_warning(monkeypatch, tmp_path) -> None:
+    import warnings
+
+    adc = tmp_path / "adc.json"
+    adc.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+    sentinel = object()
+
+    def fake_load(path: str, *, scopes: list[str]) -> tuple[object, None]:
+        warnings.warn("deprecated loader", DeprecationWarning, stacklevel=2)
+        return sentinel, None
+
+    _install_fake_google_auth(monkeypatch, load=fake_load)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        assert gcs_paths._load_source_credentials() is sentinel
+
+
 @pytest.mark.contract
 def test_clean_url_firma_clean_e_lascia_pubblico_mart(monkeypatch) -> None:
     signed: list[tuple[str, int | None, str]] = []

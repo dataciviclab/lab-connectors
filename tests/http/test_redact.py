@@ -391,14 +391,12 @@ def test_redact_exception_fallback_preserva_causa() -> None:
     class StubbornError(Exception):
         def __init__(self, msg: str, required: str) -> None:
             super().__init__(msg)
-            self.raw = msg
             self.required = required
 
         def __str__(self) -> str:
-            return f"stubborn {self.raw}"
+            return f"stubborn {url}"
 
     exc = StubbornError.__new__(StubbornError)
-    exc.raw = f"stubborn {url}"
     exc.required = "keep"
     exc.args = (f"outer {url}",)
     exc.__cause__ = ValueError(f"inner {url}")
@@ -408,6 +406,158 @@ def test_redact_exception_fallback_preserva_causa() -> None:
     assert sanitized.__cause__ is not None
     assert "TOPSECRET" not in repr(sanitized.__cause__)
     assert "TOPSECRET" not in "".join(traceback.format_exception(sanitized))
+
+
+def _assert_no_secret(exc: BaseException, secret: str = "TOPSECRET") -> None:
+    assert secret not in str(exc)
+    assert secret not in repr(exc)
+    assert secret not in "".join(traceback.format_exception(exc))
+    seen: set[int] = set()
+
+    def walk(current: BaseException) -> None:
+        if id(current) in seen:
+            return
+        seen.add(id(current))
+        assert secret not in str(current)
+        assert secret not in repr(current)
+        for attr in ("__cause__", "__context__"):
+            child = getattr(current, attr, None)
+            if isinstance(child, BaseException):
+                walk(child)
+
+    walk(exc)
+
+
+@pytest.mark.parametrize("group_message", ["h", "h TOPSECRET"])
+def test_redact_exception_sottoclasse_group_con_figlio_ricreato(group_message: str) -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class RawErr(Exception):
+        def __init__(self, raw: str) -> None:
+            super().__init__("raw failed")
+            self.raw = raw
+
+        def __str__(self) -> str:
+            return f"raw {self.raw}"
+
+    class WeirdGroup(ExceptionGroup):
+        def __new__(cls, msg: str, excs: list[BaseException], extra: str | None = None):
+            return super().__new__(cls, msg, excs)
+
+        def __init__(self, msg: str, excs: list[BaseException], extra: str) -> None:
+            self.extra = extra
+
+    msg = group_message.replace("TOPSECRET", url)
+    exc = WeirdGroup(msg, [RawErr(url)], "extra")
+    sanitized = redact_exception(exc)
+    _assert_no_secret(sanitized)
+
+
+def test_redact_exception_ciclo_due_group() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        raise ValueError("a " + url)
+    except ValueError as a:
+        g = ExceptionGroup("g " + url, [a])
+        h = ExceptionGroup("h", [g])
+        a.__cause__ = h
+    sanitized = redact_exception(g)
+    _assert_no_secret(sanitized)
+    assert "TOPSECRET" not in "".join(traceback.format_exception(sanitized))
+
+
+def test_redact_exception_ciclo_con_str_attributo() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class RawErr(Exception):
+        def __init__(self, raw: str) -> None:
+            super().__init__("raw failed")
+            self.raw = raw
+
+        def __str__(self) -> str:
+            return f"raw {self.raw}"
+
+    exc = RawErr(url)
+    exc.__cause__ = exc
+    _assert_no_secret(redact_exception(exc))
+
+
+@pytest.mark.parametrize("attrs", [False, True])
+def test_redact_exception_syntaxerror_filename_e_text(attrs: bool) -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    if attrs:
+        exc = SyntaxError("bad syntax")
+        exc.filename = f"/tmp/{url}"
+        exc.text = f"line {url}"
+    else:
+        exc = SyntaxError("bad syntax " + url, (f"/tmp/{url}", 1, 2, "line " + url))
+    _assert_no_secret(redact_exception(exc))
+
+
+@pytest.mark.parametrize("from_none", [False, True])
+def test_redact_exception_sollevata_dentro_except_non_riespone_firma(from_none: bool) -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class RawErr(Exception):
+        def __init__(self, raw: str) -> None:
+            super().__init__("raw failed")
+            self.raw = raw
+
+        def __str__(self) -> str:
+            return f"raw {self.raw}"
+
+    try:
+        try:
+            raise RawErr(url)
+        except RawErr as exc:
+            sanitized = redact_exception(exc)
+            if from_none:
+                raise sanitized from None
+            raise sanitized  # noqa: B904 — verifica il caso senza from None
+    except Exception as result:
+        _assert_no_secret(result)
+
+
+def test_redact_exception_sollevata_dentro_except_group_fail_closed() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        raise ValueError("a " + url)
+    except ValueError as a:
+        g = ExceptionGroup("g " + url, [a])
+        h = ExceptionGroup("h", [g])
+        a.__cause__ = h
+    try:
+        try:
+            raise g
+        except Exception as exc:
+            raise redact_exception(exc)  # noqa: B904 — verifica il caso senza from None
+    except Exception as result:
+        _assert_no_secret(result)
+        assert result.__context__ is None or "TOPSECRET" not in repr(result.__context__)
+
+
+def test_redact_exception_str_che_solleva_errore_con_firma() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class BadStr(Exception):
+        def __str__(self) -> str:
+            raise ValueError("str error " + url)
+
+    sanitized = redact_exception(BadStr("x"))
+    assert isinstance(sanitized, RuntimeError)
+    _assert_no_secret(sanitized)
+
+
+def test_redact_exception_repr_che_solleva_errore_con_firma() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class BadRepr(Exception):
+        def __repr__(self) -> str:
+            raise ValueError("repr error " + url)
+
+    sanitized = redact_exception(BadRepr("x"))
+    assert isinstance(sanitized, RuntimeError)
+    _assert_no_secret(sanitized)
 
 
 def test_redact_exception_catena_cause_molto_lunga() -> None:
