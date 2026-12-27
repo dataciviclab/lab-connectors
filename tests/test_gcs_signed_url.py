@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import sys
+import threading
+import types
 
 import pytest
 
@@ -13,6 +16,51 @@ from lab_connectors.gcs.paths import (
     clean_url,
     signed_url,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_signing_cache():
+    gcs_paths._clear_signing_cache()
+    yield
+    gcs_paths._clear_signing_cache()
+
+
+def _install_fake_google_auth(monkeypatch, *, load=None, default=None) -> None:
+    auth = types.ModuleType("google.auth")
+    if load is not None:
+        auth.load_credentials_from_file = load
+    if default is not None:
+        auth.default = default
+    google = types.ModuleType("google")
+    google.auth = auth
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.auth", auth)
+
+
+def _patch_signing_builders(monkeypatch) -> list[tuple[str, str]]:
+    built: list[tuple[str, str]] = []
+
+    class _Creds:
+        def __init__(self, signer: str) -> None:
+            self.signer = signer
+
+    class _Client:
+        def __init__(self, creds: _Creds) -> None:
+            self.creds = creds
+
+    monkeypatch.setattr(gcs_paths, "_load_source_credentials", lambda: object())
+
+    def fake_creds(source: object, signer: str) -> _Creds:
+        built.append(("creds", signer))
+        return _Creds(signer)
+
+    def fake_client(creds: _Creds) -> _Client:
+        built.append(("client", creds.signer))
+        return _Client(creds)
+
+    monkeypatch.setattr(gcs_paths, "_build_signing_credentials", fake_creds)
+    monkeypatch.setattr(gcs_paths, "_build_signing_client", fake_client)
+    return built
 
 
 @pytest.mark.contract
@@ -76,6 +124,136 @@ def test_signed_url_rifiuta_uri_e_glob_non_validi() -> None:
         signed_url("https://storage.googleapis.com/bucket/a.parquet", signer="sa@example.com")
     with pytest.raises(ValueError, match="glob"):
         signed_url("gs://bucket/p/*.parquet", signer="sa@example.com")
+
+
+@pytest.mark.contract
+def test_load_source_credentials_da_file_adc_senza_default(monkeypatch, tmp_path) -> None:
+    adc = tmp_path / "adc.json"
+    adc.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+    calls: list[tuple[str, tuple[str, ...]]] = []
+    sentinel = object()
+
+    def fake_load(path: str, *, scopes: list[str]) -> tuple[object, None]:
+        calls.append((path, tuple(scopes)))
+        return sentinel, None
+
+    def fail_default(*, scopes: list[str]) -> tuple[object, None]:
+        raise AssertionError("google.auth.default non deve essere chiamato con ADC file")
+
+    _install_fake_google_auth(monkeypatch, load=fake_load, default=fail_default)
+
+    assert gcs_paths._load_source_credentials() is sentinel
+    assert calls == [(str(adc), gcs_paths._SOURCE_SCOPES)]
+
+
+@pytest.mark.policy
+def test_load_source_credentials_da_adc_config_gcloud(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path))
+    adc = tmp_path / "application_default_credentials.json"
+    adc.write_text("{}", encoding="utf-8")
+    seen: list[str] = []
+    sentinel = object()
+
+    def fake_load(path: str, *, scopes: list[str]) -> tuple[object, None]:
+        seen.append(path)
+        return sentinel, None
+
+    _install_fake_google_auth(monkeypatch, load=fake_load, default=lambda **_: None)
+
+    assert gcs_paths._load_source_credentials() is sentinel
+    assert seen == [str(adc)]
+
+
+@pytest.mark.policy
+def test_load_source_credentials_fallback_default_senza_adc(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path))
+    calls: list[tuple[str, ...]] = []
+    sentinel = object()
+
+    def fake_default(*, scopes: list[str]) -> tuple[object, None]:
+        calls.append(tuple(scopes))
+        return sentinel, None
+
+    _install_fake_google_auth(monkeypatch, default=fake_default)
+
+    assert gcs_paths._load_source_credentials() is sentinel
+    assert calls == [gcs_paths._SOURCE_SCOPES]
+
+
+@pytest.mark.contract
+def test_load_source_credentials_errore_adc(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path))
+
+    def fail_default(*, scopes: list[str]) -> tuple[object, None]:
+        raise OSError("boom")
+
+    _install_fake_google_auth(monkeypatch, default=fail_default)
+
+    with pytest.raises(RuntimeError, match="ADC non disponibile: boom"):
+        gcs_paths._load_source_credentials()
+
+
+@pytest.mark.contract
+def test_build_signing_client_passa_project_esplicito(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    class FakeClient:
+        def __init__(self, *, credentials: object, project: str) -> None:
+            seen["credentials"] = credentials
+            seen["project"] = project
+
+    storage_mod = types.ModuleType("google.cloud.storage")
+    storage_mod.Client = FakeClient  # type: ignore[attr-defined]
+    cloud = types.ModuleType("google.cloud")
+    cloud.storage = storage_mod  # type: ignore[attr-defined]
+    google = types.ModuleType("google")
+    google.cloud = cloud  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.cloud", cloud)
+    monkeypatch.setitem(sys.modules, "google.cloud.storage", storage_mod)
+
+    creds = object()
+    client = gcs_paths._build_signing_client(creds)
+
+    assert isinstance(client, FakeClient)
+    assert seen == {"credentials": creds, "project": ""}
+
+
+@pytest.mark.policy
+def test_signing_context_cache_riusa_per_signer(monkeypatch) -> None:
+    built = _patch_signing_builders(monkeypatch)
+
+    first = gcs_paths._default_signing_context("sa@example.com")
+    second = gcs_paths._default_signing_context("sa@example.com")
+    assert first[0] is second[0]
+    assert first[1] is second[1]
+    assert built == [("creds", "sa@example.com"), ("client", "sa@example.com")]
+
+    other = gcs_paths._default_signing_context("altra@example.com")
+    assert other[0] is not first[0]
+    assert built[-2:] == [("creds", "altra@example.com"), ("client", "altra@example.com")]
+
+
+@pytest.mark.policy
+def test_signing_context_cache_is_per_thread(monkeypatch) -> None:
+    _patch_signing_builders(monkeypatch)
+
+    main = gcs_paths._default_signing_context("sa@example.com")
+    worker_result: list[tuple[object, object]] = []
+
+    def worker() -> None:
+        worker_result.append(gcs_paths._default_signing_context("sa@example.com"))
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+
+    assert worker_result[0][0] is not main[0]
+    assert worker_result[0][1] is not main[1]
 
 
 @pytest.mark.contract
