@@ -18,6 +18,7 @@ Uso::
 from __future__ import annotations
 
 import os
+import re
 from importlib import resources
 from typing import Literal
 
@@ -29,7 +30,8 @@ ThemeBase = Literal["light", "dark"]
 
 #: file di brand per variante, dentro `lab_connectors/assets/brand/`
 _FILES: dict[str, str] = {"light": "symbol.svg", "dark": "symbol-on-dark.svg"}
-_ICON_FILE = "favicon.svg"
+#: icona mostrata nell'intestazione quando la barra laterale è chiusa
+_ICON_FILES: dict[str, str] = {"light": "favicon.svg", "dark": "favicon-dark.svg"}
 
 
 def _asset_path(name: str) -> str:
@@ -51,8 +53,29 @@ def _asset_path(name: str) -> str:
     return path
 
 
+def _configured_theme() -> ThemeBase | None:
+    """Tema fissato in ``.streamlit/config.toml``; ``None`` se l'app non lo fissa.
+
+    Lo sfondo prevale su ``base``, come in Streamlit: diverse dashboard
+    dichiarano solo ``backgroundColor``.
+    """
+    import streamlit as st
+
+    background = st.get_option("theme.backgroundColor")
+    if isinstance(background, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", background.strip()):
+        red, green, blue = bytes.fromhex(background.strip()[1:])
+        return "dark" if 0.2126 * red + 0.7152 * green + 0.0722 * blue < 128 else "light"
+    base = st.get_option("theme.base")
+    return base if base in ("light", "dark") else None
+
+
 def detect_variant() -> ThemeBase:
     """Tema in uso, letto da Streamlit; default chiaro.
+
+    Vale prima il tema fissato nella configurazione: al primo caricamento
+    ``st.context.theme`` riporta il tema del sistema operativo, non quello
+    dell'app (streamlit#11920). Con un tema fissato il menu di Streamlit non
+    offre la scelta chiaro/scuro, quindi non c'è una preferenza da scavalcare.
 
     Il default è chiaro perché è il default di Streamlit: un'app senza tema
     configurato è chiara, e mostrare il marchio bianco su fondo bianco lo
@@ -61,6 +84,9 @@ def detect_variant() -> ThemeBase:
     try:
         import streamlit as st
 
+        configured = _configured_theme()
+        if configured is not None:
+            return configured
         theme = getattr(st.context, "theme", None)
         kind = getattr(theme, "type", None) if theme is not None else None
         if kind in ("light", "dark"):
@@ -96,7 +122,7 @@ def apply_branding(
     st.logo(
         _asset_path(_FILES[chosen]),
         size=size,
-        icon_image=_asset_path(_ICON_FILE),
+        icon_image=_asset_path(_ICON_FILES[chosen]),
         link=SITE_URL,
     )
 
