@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+import time
 import traceback
+from urllib.parse import quote
 
 import pytest
 import requests
@@ -19,6 +21,7 @@ from lab_connectors.http import (
     redact_urls,
 )
 from lab_connectors.http.probe import probe_url_headers
+from lab_connectors.http.redact import _redact_nested
 from lab_connectors.http.types import HttpFallbackError, HttpResult
 
 pytestmark = [pytest.mark.contract, pytest.mark.policy]
@@ -664,3 +667,89 @@ def test_redact_exception_preserva_note_quando_ricrea() -> None:
     assert "TOPSECRET" not in repr(sanitized.__notes__)
     assert "TOPSECRET" not in repr(sanitized.args)
     assert len(sanitized.__notes__) == 1
+
+
+# FU-LC128-URL-PERCENT: URL firmato codificato con % dentro un altro URL.
+
+
+def _encode(url: str, times: int) -> str:
+    for _ in range(times):
+        url = quote(url, safe="")
+    return url
+
+
+NESTED = f"{SIGNED}&foo=bar"
+NESTED_CLEAN = "https://storage.googleapis.com/bucket/file.parquet?foo=bar"
+
+
+@pytest.mark.parametrize("times", [1, 2, 3])
+def test_redact_url_firmato_codificato_in_un_parametro(times: int) -> None:
+    url = f"https://proxy.test/blocco?u={_encode(NESTED, times)}&z=1"
+    clean = f"https://proxy.test/blocco?u={_encode(NESTED_CLEAN, times)}&z=1"
+    assert redact_url(url) == clean  # restano gli altri parametri, interni ed esterni
+    assert redact_url(clean) == clean  # idempotente
+    assert is_signed_url(url) and not is_signed_url(clean)
+    assert redact_urls(f"errore su {url} (riprova)") == f"errore su {clean} (riprova)"
+    # Codificato da solo, senza un "?" in chiaro.
+    assert redact_urls(f"da {_encode(NESTED, times)}") == f"da {_encode(NESTED_CLEAN, times)}"
+
+
+def test_redact_url_annidato_su_livelli_diversi() -> None:
+    middle = f"https://sso.test/?r={_encode(SIGNED, 1)}&keep=1"
+    red = redact_url(f"https://proxy.test/?u={_encode(middle, 1)}&z=1")
+    clean = "https://sso.test/?r=" + _encode(SIGNED.split("?")[0], 1) + "&keep=1"
+    assert red == f"https://proxy.test/?u={_encode(clean, 1)}&z=1"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Signature=NESTEDSECRET",
+        "GoogleAccessId=sa%40p.iam&Expires=1&Signature=NESTED%2FSECRET",
+        "X-Amz-Credential=NESTEDSECRET&X-Amz-Signature=NESTEDSECRET",
+        "sv=2024&sig=NESTEDSECRET",
+        "api_key=NESTEDSECRET#frammento",
+    ],
+)
+def test_redact_url_annidato_altri_provider(query: str) -> None:
+    for text in (_encode(f"https://h.test/f?{query}", 1), _encode(f"https://h.test/f?{query}", 2)):
+        for variant in (text, text.lower()):
+            assert "secret" not in redact_urls(f"https://p.test/?u={variant}").lower()
+
+
+def test_redact_exception_dopo_redirect_con_url_firmato_codificato() -> None:
+    """Forme reali di requests dopo un redirect a una pagina di blocco."""
+    page = f"/blocco?continue={_encode(SIGNED, 1)}"
+    for exc in (
+        requests.exceptions.HTTPError(f"403 Client Error: Forbidden for url: https://p.test{page}"),
+        requests.exceptions.ConnectionError(f"Max retries exceeded with url: {page} (Caused by X)"),
+    ):
+        text = "".join(traceback.format_exception(redact_exception(exc)))
+        assert "supersecret" not in text and "X-Goog" not in text
+        assert "/blocco?continue=https%3A%2F%2Fstorage.googleapis.com%2Fbucket" in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # SPARQL: ?key e ?token sono variabili, non credenziali.
+        "https://dati.test/sparql?query=" + _encode("SELECT ?key WHERE {?key=1 && ?token=2}", 1),
+        "https://p.test/?u=" + _encode("https://h.test/f?anno=2024&signatures=3&design=x", 1),
+        "https://p.test/?q=" + _encode("la signature=firma e sig=nome", 1),
+        "https://h.test/f%3Fsignature.parquet",
+        "sconto del 25%26 altro, 100%3F",
+    ],
+)
+def test_redact_annidato_senza_falsi_positivi(text: str) -> None:
+    assert redact_urls(text) == text
+    assert not is_signed_url(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["%25" * 100_000, "%" + "25" * 100_000, "%3FX-Goog-" * 50_000, "%3Fsig%3D%25" * 50_000],
+)
+def test_redact_annidato_tempo_lineare(text: str) -> None:
+    start = time.perf_counter()
+    _redact_nested(text)
+    assert time.perf_counter() - start < 2
