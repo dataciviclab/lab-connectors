@@ -26,6 +26,21 @@ _SENSITIVE_KEYS = {
     "apikey",
 }
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+|[A-Za-z0-9._~%/:-]+\?[^\s'\"<>]+")
+# Firma dentro un URL codificato con % nel parametro di un altro URL (es. la pagina
+# di blocco di un proxy: ``?continue=https%3A%2F%2F...%3FX-Goog-Signature%3D...``).
+# ``lvl`` è il livello di codifica (``%3F``, ``%253F``, ...): i separatori
+# devono avere lo stesso, e il valore finisce lì oppure dove finisce il parametro
+# esterno. Qui restano fuori ``key``, ``token``, ``auth`` ed ``expires``: dentro
+# un testo codificato sono anche nomi comuni (es. ``?key`` in una query SPARQL).
+_NESTED_PARAM = (
+    r"(?:x-(?:goog|amz|ms)-[a-z0-9-]+|signature|sig|googleaccessid|access_token|api_?key)"
+    r"(?:=|%(?P=lvl)3D)(?:(?!%(?P=lvl)2[36]|%26)[^\s'\"<>&#])*"
+)
+_NESTED_SIGNATURE_RE = re.compile(
+    rf"(?P<sep>%(?P<lvl>(?:25)*)(?:3F|26)){_NESTED_PARAM}"
+    rf"(?:%(?P=lvl)26{_NESTED_PARAM})*(?P<tail>%(?P=lvl)26)?",
+    re.IGNORECASE,
+)
 _MAX_DEPTH = 32
 _DEEP_PLACEHOLDER = "<redacted: depth limit>"
 _GENERIC_REDACTED_MESSAGE = "errore redatto: dettagli non disponibili"
@@ -112,12 +127,19 @@ class _RedactedError(_RedactedRuntimeError):
         return None
 
 
+def _redact_nested(text: str) -> str:
+    """Rimuove le firme dagli URL codificati con ``%``, a qualunque livello."""
+    return _NESTED_SIGNATURE_RE.sub(lambda m: m["sep"] if m["tail"] else "", text)
+
+
 def redact_url(url: str) -> str:
     """Rimuove i parametri di firma/credenziale dalla query di un URL.
 
-    Gli altri parametri non sensibili restano invariati. Se non c'è nulla da
-    rimuovere, l'URL torna identico (idempotente).
+    Vale anche per un URL firmato codificato dentro un parametro. Gli altri
+    parametri non sensibili restano invariati. Se non c'è nulla da rimuovere,
+    l'URL torna identico (idempotente).
     """
+    url = _redact_nested(url)
     try:
         parts = urlsplit(url)
         if not parts.query:
@@ -140,8 +162,11 @@ def redact_url(url: str) -> str:
 
 
 def redact_urls(text: str) -> str:
-    """Applica ``redact_url`` a tutti gli URL http(s) o relativi con query in ``text``."""
-    return _URL_RE.sub(lambda match: redact_url(match.group(0)), text)
+    """Applica ``redact_url`` a tutti gli URL http(s) o relativi con query in ``text``.
+
+    Copre anche un URL firmato interamente codificato, senza un ``?`` in chiaro.
+    """
+    return _URL_RE.sub(lambda match: redact_url(match.group(0)), _redact_nested(text))
 
 
 def is_signed_url(url: str) -> bool:
