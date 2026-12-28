@@ -536,6 +536,37 @@ def test_redact_exception_sollevata_dentro_except_group_fail_closed() -> None:
         assert result.__context__ is None or "TOPSECRET" not in repr(result.__context__)
 
 
+def test_redact_exception_closure_recreata_sollevata_dentro_except() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+
+    class ClosureError(Exception):
+        def __str__(self) -> str:
+            return f"closure {url}"
+
+    try:
+        try:
+            raise ClosureError("x")
+        except ClosureError as exc:
+            raise redact_exception(exc)  # noqa: B904 — verifica il caso senza from None
+    except Exception as result:
+        _assert_no_secret(result)
+        assert result.__context__ is None
+
+
+def test_redact_exception_group_sollevata_dentro_except_non_mostra_contesto() -> None:
+    url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
+    try:
+        try:
+            raise ExceptionGroup("g " + url, [ValueError("child " + url)])
+        except ExceptionGroup as exc:
+            sanitized = redact_exception(exc)
+            assert isinstance(sanitized, ExceptionGroup)
+            raise sanitized  # noqa: B904 — verifica il caso senza from None
+    except Exception as result:
+        _assert_no_secret(result)
+        assert result.__context__ is None
+
+
 def test_redact_exception_str_che_solleva_errore_con_firma() -> None:
     url = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"
 

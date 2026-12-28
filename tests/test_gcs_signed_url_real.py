@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import os
 import warnings
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlsplit
@@ -111,6 +113,114 @@ def test_signed_url_firma_v4_reale_con_chiave_locale(
     other = "HEAD" if method == "GET" else "GET"
     with pytest.raises(InvalidSignature):
         _verify_v4(url, other, key.public_key())
+
+
+@pytest.mark.regression
+def test_cache_reale_cambia_identita_dal_file_adc(monkeypatch, tmp_path, rsa_private_key) -> None:
+    _, pem = rsa_private_key
+    adc = tmp_path / "adc.json"
+
+    def write_adc(email: str) -> None:
+        info = {
+            "type": "service_account",
+            "project_id": "dataciviclab-test",
+            "private_key_id": "synthetic-key",
+            "private_key": pem,
+            "client_email": email,
+            "client_id": "1234567890",
+            "token_uri": "https://oauth2.googleapis.com/token",
+        }
+        adc.write_text(json.dumps(info), encoding="utf-8")
+        os.utime(adc, (1_700_000_000, 1_700_000_000))
+
+    write_adc("a@dataciviclab-test.iam.gserviceaccount.com")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+    first = gcs_paths._default_signing_context("signer@dataciviclab-test.iam.gserviceaccount.com")
+    assert first[0]._source_credentials.service_account_email == (
+        "a@dataciviclab-test.iam.gserviceaccount.com"
+    )
+
+    write_adc("b@dataciviclab-test.iam.gserviceaccount.com")
+    second = gcs_paths._default_signing_context("signer@dataciviclab-test.iam.gserviceaccount.com")
+    assert second[0]._source_credentials.service_account_email == (
+        "b@dataciviclab-test.iam.gserviceaccount.com"
+    )
+    assert second[0] is not first[0]
+    assert second[1] is not first[1]
+
+
+@pytest.mark.regression
+def test_recupero_dopo_refresh_error_con_libreria_reale(
+    monkeypatch, tmp_path, rsa_private_key
+) -> None:
+    from google.auth.exceptions import RefreshError
+    from requests import Session
+
+    _, pem = rsa_private_key
+    adc = tmp_path / "adc.json"
+    info = {
+        "type": "service_account",
+        "project_id": "dataciviclab-test",
+        "private_key_id": "synthetic-key",
+        "private_key": pem,
+        "client_email": "a@dataciviclab-test.iam.gserviceaccount.com",
+        "client_id": "1234567890",
+        "token_uri": "https://oauth2.googleapis.com/token",
+    }
+    adc.write_text(json.dumps(info), encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+
+    state = {"fail_token": True}
+    calls: list[str] = []
+
+    def fake_request(self, method, url, headers=None, **kwargs):
+        calls.append(url)
+        if "oauth2.googleapis.com/token" in url:
+            if state["fail_token"]:
+                payload = {"error": "invalid_grant", "error_description": "revoked"}
+                status = 400
+            else:
+                payload = {"access_token": "token-ok", "expires_in": 3600, "token_type": "Bearer"}
+                status = 200
+        else:
+            payload = {"signedBlob": base64.b64encode(b"synthetic-signature").decode("ascii")}
+            status = 200
+        raw = json.dumps(payload).encode("ascii")
+
+        class Response:
+            def __init__(self, code: int, body: bytes, data: dict) -> None:
+                self.status_code = code
+                self.status = code
+                self.headers = {"content-type": "application/json"}
+                self.content = body
+                self.data = body
+                self._payload = data
+
+            def json(self):
+                return self._payload
+
+        return Response(status, raw, payload)
+
+    monkeypatch.setattr(Session, "request", fake_request)
+
+    real_load = gcs_paths._load_source_credentials
+    loads: list[int] = []
+
+    def counting_load():
+        loads.append(1)
+        return real_load()
+
+    monkeypatch.setattr(gcs_paths, "_load_source_credentials", counting_load)
+
+    with pytest.raises(RefreshError):
+        gcs_paths.signed_url("gs://bucket/a.parquet", ttl=60, signer="sa@example.com")
+    assert len(loads) == 1
+
+    state["fail_token"] = False
+    url = gcs_paths.signed_url("gs://bucket/a.parquet", ttl=60, signer="sa@example.com")
+    assert "X-Goog-Signature=" in url
+    assert len(loads) == 2, "la cache non è stata scartata dopo RefreshError"
+    assert any("signBlob" in call for call in calls)
 
 
 @pytest.mark.regression

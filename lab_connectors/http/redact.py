@@ -31,16 +31,8 @@ _DEEP_PLACEHOLDER = "<redacted: depth limit>"
 _GENERIC_REDACTED_MESSAGE = "errore redatto: dettagli non disponibili"
 
 
-class _RedactedError(RuntimeError):
-    """Fallback fail-closed: non espone mai cause/contesto originali."""
-
-    @property
-    def __cause__(self) -> None:
-        return None
-
-    @__cause__.setter
-    def __cause__(self, value: Any) -> None:
-        return None
+class _RedactedRuntimeError(RuntimeError):
+    """RuntimeError redatto che ignora il contesto implicito."""
 
     @property
     def __context__(self) -> None:
@@ -56,6 +48,58 @@ class _RedactedError(RuntimeError):
 
     @__suppress_context__.setter
     def __suppress_context__(self, value: Any) -> None:
+        return None
+
+
+class _RedactedExceptionGroup(ExceptionGroup):
+    """ExceptionGroup redatto che ignora il contesto implicito."""
+
+    @property
+    def __context__(self) -> None:
+        return None
+
+    @__context__.setter
+    def __context__(self, value: Any) -> None:
+        return None
+
+    @property
+    def __suppress_context__(self) -> bool:
+        return True
+
+    @__suppress_context__.setter
+    def __suppress_context__(self, value: Any) -> None:
+        return None
+
+
+class _RedactedBaseExceptionGroup(BaseExceptionGroup):
+    """BaseExceptionGroup redatto che ignora il contesto implicito."""
+
+    @property
+    def __context__(self) -> None:
+        return None
+
+    @__context__.setter
+    def __context__(self, value: Any) -> None:
+        return None
+
+    @property
+    def __suppress_context__(self) -> bool:
+        return True
+
+    @__suppress_context__.setter
+    def __suppress_context__(self, value: Any) -> None:
+        return None
+
+
+class _RedactedError(_RedactedRuntimeError):
+    """Fallback fail-closed: non espone mai cause/contesto originali."""
+
+    @property
+    def __cause__(self) -> None:
+        return None
+
+    @__cause__.setter
+    def __cause__(self, value: Any) -> None:
         return None
 
 
@@ -301,7 +345,12 @@ def _redact_exception_inner[E: BaseException](
         )
         if changed:
             try:
-                group = type(exc)(message, children)
+                group_cls = (
+                    _RedactedExceptionGroup
+                    if isinstance(exc, ExceptionGroup)
+                    else _RedactedBaseExceptionGroup
+                )
+                group = group_cls(message, children)
                 memo[id(exc)] = group
                 seen: set[int] = set()
                 for child in children:
@@ -342,34 +391,17 @@ def _redact_exception_inner[E: BaseException](
     raw = str(exc)
     safe = redact_urls(raw)
     if safe != raw:
-        try:
-            candidate = type(exc)(safe)
-            for attr in ("__cause__", "__context__"):
-                child = getattr(exc, attr, None)
-                if isinstance(child, BaseException):
-                    setattr(candidate, attr, child)
+        wrapped = _RedactedRuntimeError(safe)
+        child = getattr(exc, "__cause__", None)
+        if isinstance(child, BaseException):
             try:
-                candidate.__suppress_context__ = exc.__suppress_context__
+                wrapped.__cause__ = child
             except Exception:
                 pass
-            if notes:
-                candidate.__notes__ = list(notes)
-            memo[id(exc)] = candidate
-            return cast(E, candidate)
-        except Exception:
-            wrapped = RuntimeError(safe)
-            for attr in ("__cause__", "__context__"):
-                child = getattr(exc, attr, None)
-                if isinstance(child, BaseException):
-                    setattr(wrapped, attr, child)
-            try:
-                wrapped.__suppress_context__ = exc.__suppress_context__
-            except Exception:
-                pass
-            if notes:
-                wrapped.__notes__ = list(notes)
-            memo[id(exc)] = wrapped
-            return cast(E, wrapped)
+        if notes:
+            wrapped.__notes__ = list(notes)
+        memo[id(exc)] = wrapped
+        return cast(E, wrapped)
     return exc
 
 
