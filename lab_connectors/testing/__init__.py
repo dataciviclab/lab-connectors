@@ -24,6 +24,8 @@ import requests
 
 from lab_connectors.http.types import HttpResult
 
+__all__ = ["FakeHttpClient", "fake_response"]
+
 _ResponseOrCallable = HttpResult | Callable[..., HttpResult]
 
 

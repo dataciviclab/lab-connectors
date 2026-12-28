@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from lab_connectors.registry import normalize_prefix
 from lab_connectors.registry.availability import latest_published_year, published_years
 from lab_connectors.registry.locations import clean_location, mart_location
 from lab_connectors.registry.models import Mart, Registry
@@ -171,6 +172,23 @@ class TestPrefix:
         loc = clean_location("demo", "year", "ds", {"2024": 1})
         assert loc is not None
         assert loc["path"] == f"{CLEAN}/demo/ds/2024/ds_2024_clean.parquet"
+
+
+class TestNormalizePrefix:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("", ""),
+            (None, ""),
+            ("   ", ""),
+            ("demo", "demo/"),
+            ("demo/", "demo/"),
+            ("demo//", "demo/"),
+            ("  demo/  ", "demo/"),
+        ],
+    )
+    def test_normalize_prefix(self, raw: str | None, expected: str) -> None:
+        assert normalize_prefix(raw) == expected
 
 
 class TestAvailabilityV2:

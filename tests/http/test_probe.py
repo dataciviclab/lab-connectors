@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from lab_connectors.http import HttpClient
-from lab_connectors.http.probe import classify_probe_error, probe_url_headers
+from lab_connectors.http import HttpClient, probe_url_headers
+from lab_connectors.http.probe import classify_probe_error
 from lab_connectors.http.types import HttpResult
 
 from ..conftest import _FakeResponse
@@ -216,30 +216,63 @@ class TestProbeUrlHeaders:
         result = probe_url_headers("https://example.com/data", client=mock_client)
         assert result["status_code"] == 400
 
-    @pytest.mark.adapter
-    def test_https_fallback_when_http_fails(self, mock_client):
-        """http:// → se fallisce (nessuna risposta), riprova https://.
+    def test_https_fallback_when_http_fails(self, mock_client, monkeypatch):
+        """http:// → se fallisce (nessuna risposta), riprova https:// (offline).
 
-        Il fallback HTTP→HTTPS usa un nuovo HttpClient interno (non mockato).
-        Per mockare anche quello, passiamo un client con head/get che
-        risponde a https:// ma non a http://.
+        Il fallback HTTP→HTTPS ricrea un HttpClient interno: viene sostituito
+        con un client deterministico per non dipendere dalla rete.
         """
+        import lab_connectors.http.probe as probe_mod
 
-        def responder(url, **kw):
-            if url.startswith("https://"):
-                return _result(response=_FakeResponse(status_code=200, headers={}, url=url))
+        calls: list[tuple[str, str]] = []
+        https_client = HttpClient(timeout=5, max_retries=1)
+
+        def https_head(url, **kw):
+            calls.append(("head", url))
+            return _result(response=_FakeResponse(status_code=200, headers={}, url=url))
+
+        def https_get(url, **kw):
+            calls.append(("get", url))
+            return _result(response=_FakeResponse(status_code=200, headers={}, url=url))
+
+        https_client.head = https_head
+        https_client.get = https_get
+        monkeypatch.setattr(probe_mod, "HttpClient", lambda **kw: https_client)
+
+        def http_responder(url, **kw):
             return _result(err=Exception("connection failed"))
 
-        mock_client.head = responder
-        mock_client.get = responder
+        mock_client.head = http_responder
+        mock_client.get = http_responder
 
         result = probe_url_headers("http://example.com", client=mock_client)
-        # Dovrebbe cadere nel fallback HTTP→HTTPS che ricrea un client
-        # non mockato → prova connessione reale a example.com.
-        # Se la rete è disponibile, restituisce 200.
-        # Se non c'è rete, solleva RuntimeError.
-        # Entrambi i casi sono accettabili per il test.
-        assert result["status_code"] in (200, 301, 302)
+        assert result["status_code"] == 200
+        assert result["method"] == "head"
+        assert result["requested_url"] == "https://example.com"
+        assert result["final_url"] == "https://example.com"
+        assert calls == [("head", "https://example.com")]
+
+    def test_response_fields_always_present_with_none_values(self, mock_client):
+        """Fields absent from headers are still present and normalize to None."""
+        resp = _FakeResponse(status_code=200, headers={}, url="https://example.com")
+        mock_client.head = lambda url, **kw: _result(response=resp)
+        result = probe_url_headers("https://example.com", client=mock_client)
+        assert set(result) == {
+            "requested_url",
+            "final_url",
+            "status_code",
+            "content_type",
+            "content_disposition",
+            "content_length",
+            "etag",
+            "last_modified",
+            "method",
+        }
+        assert result["content_type"] is None
+        assert result["content_disposition"] is None
+        assert result["content_length"] is None
+        assert result["etag"] is None
+        assert result["last_modified"] is None
 
     def test_all_fail_raises_error(self, mock_client):
         """Tutti i tentativi falliscono: RuntimeError con causa originale."""
