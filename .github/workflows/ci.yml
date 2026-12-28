@@ -15,7 +15,7 @@ jobs:
 
       - uses: dataciviclab/.github/actions/python-setup@main
         with:
-          extra-packages: -e ".[dev,mcp,duckdb]" pytest-cov
+          extra-packages: -e ".[dev,mcp,gcs,duckdb]" pytest-cov
 
       - uses: dataciviclab/.github/actions/python-ci@main
         with:

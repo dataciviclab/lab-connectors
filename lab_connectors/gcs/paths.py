@@ -16,10 +16,12 @@ Usage::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import threading
+import warnings
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
@@ -35,6 +37,9 @@ SIGNER_ENV_VAR: str = "DCL_GCS_SIGNER"
 SIGNED_URL_TTL_ENV_VAR: str = "DCL_GCS_SIGNED_URL_TTL"
 _SOURCE_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 _TARGET_SCOPE = "https://www.googleapis.com/auth/devstorage.read_only"
+_ADC_FILENAME = "application_default_credentials.json"
+_SIGNING_LOCAL = threading.local()
+_ALLOWED_SIGNED_METHODS = ("GET", "HEAD")
 
 # ---------------------------------------------------------------------------
 # Caricamento contratto (lazy, thread-safe)
@@ -231,19 +236,73 @@ def _signed_url_ttl(ttl: int | None) -> int:
     return seconds
 
 
-def _default_signing_credentials(signer: str) -> Any:
-    """ADC (locale o WIF) → ``ImpersonatedCredentials`` sulla SA signer."""
+def _signed_url_method(method: str) -> str:
+    normalized = method.upper()
+    if normalized not in _ALLOWED_SIGNED_METHODS:
+        raise ValueError(
+            f"Metodo URL firmato non supportato: {method!r} "
+            f"(ammessi: {', '.join(_ALLOWED_SIGNED_METHODS)})"
+        )
+    return normalized
+
+
+def _adc_file_path() -> str | None:
+    """Percorso del file ADC locale (env esplicito o configurazione gcloud).
+
+    Evita ``google.auth.default()`` quando l'ADC è un file: ``default()``
+    risolve anche il progetto con ``gcloud config get project``, che la firma
+    non usa e che su ambienti con ``gcloud`` lento (WSL) costa secondi.
+    """
+    explicit = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if explicit:
+        return explicit
+    config_dir = os.environ.get("CLOUDSDK_CONFIG", "").strip()
+    if not config_dir:
+        if os.name == "nt":
+            appdata = os.environ.get("APPDATA", "").strip()
+            if not appdata:
+                return None
+            config_dir = os.path.join(appdata, "gcloud")
+        else:
+            config_dir = os.path.join(os.path.expanduser("~"), ".config", "gcloud")
+    path = os.path.join(config_dir, _ADC_FILENAME)
+    return path if os.path.isfile(path) else None
+
+
+def _load_source_credentials() -> Any:
+    """ADC sorgente: file locale/WIF se esiste, altrimenti ``default()``.
+
+    Il file copre l'utente locale e la CI WIF; ``default()`` resta il fallback
+    per metadata server o ambienti senza file ADC.
+    """
     try:
         import google.auth
-        from google.auth import impersonated_credentials
     except ImportError as exc:  # pragma: no cover - dipende dall'extra gcs
         raise RuntimeError(
             "signed_url richiede l'extra gcs di lab-connectors (google-cloud-storage)"
         ) from exc
     try:
-        source, _ = google.auth.default(scopes=list(_SOURCE_SCOPES))
+        adc_path = _adc_file_path()
+        if adc_path is not None:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                credentials, _ = google.auth.load_credentials_from_file(
+                    adc_path, scopes=list(_SOURCE_SCOPES)
+                )
+            return credentials
+        credentials, _ = google.auth.default(scopes=list(_SOURCE_SCOPES))
+        return credentials
     except Exception as exc:  # messaggio contestuale all'operazione
         raise RuntimeError(f"signed_url: ADC non disponibile: {exc}") from exc
+
+
+def _build_signing_credentials(source: Any, signer: str) -> Any:
+    try:
+        from google.auth import impersonated_credentials
+    except ImportError as exc:  # pragma: no cover - dipende dall'extra gcs
+        raise RuntimeError(
+            "signed_url richiede l'extra gcs di lab-connectors (google-cloud-storage)"
+        ) from exc
     return impersonated_credentials.Credentials(
         source_credentials=source,
         target_principal=signer,
@@ -252,26 +311,132 @@ def _default_signing_credentials(signer: str) -> Any:
     )
 
 
-def _generate_signed_url_v4(
-    uri: str,
-    *,
-    ttl: int,
-    signer: str,
-    credentials: Any | None = None,
-) -> str:
+def _build_signing_client(credentials: Any) -> Any:
     try:
         from google.cloud import storage
     except ImportError as exc:  # pragma: no cover - dipende dall'extra gcs
         raise RuntimeError(
             "signed_url richiede l'extra gcs di lab-connectors (google-cloud-storage)"
         ) from exc
-    creds = credentials if credentials is not None else _default_signing_credentials(signer)
+    # Un project esplicito (anche vuoto) evita la risoluzione di default del
+    # client, che altrimenti interroga gcloud o il metadata server; la firma
+    # V4 non usa il project.
+    return storage.Client(credentials=credentials, project="")
+
+
+def _adc_fingerprint() -> tuple[Any, ...]:
+    """Impronta della sorgente ADC: percorso + contenuto del file.
+
+    Il contenuto (hash) intercetta anche una sostituzione dello stesso file a
+    parità di dimensione e timestamp; il percorso distingue il cambio di
+    ``GOOGLE_APPLICATION_CREDENTIALS``. Senza file (metadata/WIF) la sorgente
+    è ``default``.
+    """
+    path = _adc_file_path()
+    if path is None:
+        return ("default",)
+    try:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ("unreadable", path)
+    return ("file", path, digest)
+
+
+def _signing_cache() -> dict[str, tuple[tuple[Any, ...], Any, Any]]:
+    cache: dict[str, tuple[tuple[Any, ...], Any, Any]] | None = getattr(
+        _SIGNING_LOCAL, "contexts", None
+    )
+    if cache is None:
+        cache = {}
+        _SIGNING_LOCAL.contexts = cache
+    return cache
+
+
+def _clear_signing_cache() -> None:
+    cache: dict[str, tuple[tuple[Any, ...], Any, Any]] | None = getattr(
+        _SIGNING_LOCAL, "contexts", None
+    )
+    if cache is not None:
+        cache.clear()
+
+
+def _evict_signing_context(signer: str) -> None:
+    cache: dict[str, tuple[tuple[Any, ...], Any, Any]] | None = getattr(
+        _SIGNING_LOCAL, "contexts", None
+    )
+    if cache is not None:
+        cache.pop(signer, None)
+
+
+def _is_refresh_error(exc: BaseException) -> bool:
+    """Restituisce True se ``exc`` (o la sua catena) è un ``RefreshError``."""
+    try:
+        from google.auth.exceptions import RefreshError
+    except ImportError:
+        return False
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, RefreshError):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _default_signing_context(signer: str) -> tuple[Any, Any]:
+    """``(ImpersonatedCredentials, storage.Client)`` cachati per thread e signer.
+
+    La cache si invalida da sola se cambia il percorso o il contenuto del file
+    ADC (impronta): un processo lungo non può continuare a firmare con
+    un'identità vecchia. Credenziali e client restano per-thread.
+    """
+    cache = _signing_cache()
+    fingerprint = _adc_fingerprint()
+    cached = cache.get(signer)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1], cached[2]
+    source = _load_source_credentials()
+    credentials = _build_signing_credentials(source, signer)
+    client = _build_signing_client(credentials)
+    cache[signer] = (fingerprint, credentials, client)
+    return credentials, client
+
+
+def _default_signing_credentials(signer: str) -> Any:
+    """ADC (locale o WIF) → ``ImpersonatedCredentials`` sulla SA signer."""
+    return _default_signing_context(signer)[0]
+
+
+def _generate_signed_url_v4(
+    uri: str,
+    *,
+    ttl: int,
+    signer: str,
+    method: str = "GET",
+    credentials: Any | None = None,
+) -> str:
     bucket_name, key = parse_gs_url(uri)
     if not bucket_name or not key:
         raise ValueError(f"signed_url: URI gs:// incompleto: {uri}")
-    client = storage.Client(credentials=creds)
+    used_cache = credentials is None
+    if credentials is not None:
+        client = _build_signing_client(credentials)
+    else:
+        _, client = _default_signing_context(signer)
     blob = client.bucket(bucket_name).blob(key)
-    return str(blob.generate_signed_url(version="v4", expiration=ttl, method="GET"))
+    try:
+        return str(
+            blob.generate_signed_url(
+                version="v4", expiration=ttl, method=_signed_url_method(method)
+            )
+        )
+    except Exception as exc:
+        if used_cache and _is_refresh_error(exc):
+            # Credenziali revocate/scadute: mai riusare la voce vecchia in
+            # silenzio; la chiamata successiva ricarica l'ADC.
+            _evict_signing_context(signer)
+        raise
 
 
 def signed_url(
@@ -279,6 +444,7 @@ def signed_url(
     *,
     ttl: int | None = None,
     signer: str | None = None,
+    method: str = "GET",
     credentials: Any | None = None,
 ) -> str:
     """URL HTTPS V4 firmato per un oggetto GCS privato.
@@ -286,19 +452,22 @@ def signed_url(
     La firma avviene via IAM Credentials ``signBlob`` usando l'ADC (utente
     locale o credenziale WIF) e impersonando la ``signer`` SA. Non usa chiavi
     statiche. ``ttl`` è in secondi (default: ``DCL_GCS_SIGNED_URL_TTL`` oppure
-    ``DEFAULT_SIGNED_URL_TTL``; massimo V4: 7 giorni).
+    ``DEFAULT_SIGNED_URL_TTL``; massimo V4: 7 giorni). ``method`` è il metodo
+    HTTP incluso nella firma (``GET`` o ``HEAD``): l'URL va usato con lo stesso
+    metodo.
 
     Args:
         uri: URI ``gs://bucket/key`` (niente glob).
         ttl: Durata in secondi; se ``None`` legge l'ambiente o il default.
         signer: Email SA che firma; se ``None`` legge ``DCL_GCS_SIGNER``.
+        method: Metodo HTTP da firmare (``GET`` default, oppure ``HEAD``).
         credentials: Credenziali ``Signing`` opzionali (test/integrazione).
 
     Returns:
         URL HTTPS firmato leggibile da DuckDB.
 
     Raises:
-        ValueError: URI non valido, glob, signer/TTL mancante o fuori range.
+        ValueError: URI non valido, glob, signer/TTL/metodo mancante o non valido.
         RuntimeError: extra ``gcs`` assente o ADC non disponibile.
 
     """
@@ -311,6 +480,7 @@ def signed_url(
         uri,
         ttl=_signed_url_ttl(ttl),
         signer=_signer_name(signer),
+        method=_signed_url_method(method),
         credentials=credentials,
     )
 
@@ -320,20 +490,22 @@ def clean_url(
     *,
     ttl: int | None = None,
     signer: str | None = None,
+    method: str = "GET",
     credentials: Any | None = None,
 ) -> str:
     """URL per un oggetto: firmato se CLEAN, pubblico se MART.
 
     ``clean`` non è più leggibile in anonimo: un file singolo richiede un URL
-    V4 firmato (``signed_url``). ``mart`` resta pubblico e non viene firmato.
-    Bucket diversi da clean/mart sollevano ``ValueError`` (per il bucket di
-    prova usare ``signed_url`` direttamente).
+    V4 firmato (``signed_url``) con il metodo HTTP che verrà usato. ``mart``
+    resta pubblico e non viene firmato. Bucket diversi da clean/mart sollevano
+    ``ValueError`` (per il bucket di prova usare ``signed_url`` direttamente).
     """
     bucket, _ = parse_gs_url(uri)
+    method = _signed_url_method(method)
     if bucket == MART_BUCKET:
         return public_url(uri)
     if bucket == CLEAN_BUCKET:
-        return signed_url(uri, ttl=ttl, signer=signer, credentials=credentials)
+        return signed_url(uri, ttl=ttl, signer=signer, method=method, credentials=credentials)
     raise ValueError(
         f"clean_url: bucket non gestito {bucket!r} (attesi {CLEAN_BUCKET!r} o {MART_BUCKET!r})"
     )

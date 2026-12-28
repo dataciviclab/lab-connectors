@@ -94,7 +94,9 @@ bucket privati).
 `clean_url()` / `signed_url()` generano URL V4 firmati (ADC → impersonazione
 SA → `signBlob`); `mart` resta pubblico. Il TTL è configurabile (default
 `DEFAULT_SIGNED_URL_TTL`, env `DCL_GCS_SIGNED_URL_TTL`); il signer si passa
-via argomento o `DCL_GCS_SIGNER`.
+via argomento o `DCL_GCS_SIGNER`. Il metodo HTTP è incluso nella firma
+(`method="GET"` predefinito, oppure `"HEAD"`): l'URL va usato con lo stesso
+metodo con cui è stato firmato.
 
 `object_exists()` restituisce `True` per 2xx e `False` **solo** per 404:
 401/403/5xx o errore di rete sollevano `GcsObjectError` (`.status`), così un
