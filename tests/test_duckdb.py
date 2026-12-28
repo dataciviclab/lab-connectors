@@ -451,22 +451,18 @@ class TestOpenConnection:
 
         monkeypatch.setattr(duckdb, "connect", fake_connect)
         con = open_connection(extensions=["httpfs"], config=gcs_httpfs_config())
-        try:
-            assert con is fake
-            assert fake.closed is False
-            assert "PRAGMA disable_progress_bar" in calls
-            load_idx = calls.index("LOAD httpfs")
-            set_s3 = [
-                i
-                for i, item in enumerate(calls)
-                if isinstance(item, str) and item.startswith("SET s3_")
-            ]
-            assert set_s3, "nessun SET s3_* eseguito"
-            assert min(set_s3) > load_idx
-            assert any("s3_endpoint = 'storage.googleapis.com'" in str(calls[i]) for i in set_s3)
-        finally:
-            # la connessione finta non è reale: niente close necessario
-            pass
+        assert con is fake
+        assert fake.closed is False
+        assert "PRAGMA disable_progress_bar" in calls
+        load_idx = calls.index("LOAD httpfs")
+        set_s3 = [
+            i
+            for i, item in enumerate(calls)
+            if isinstance(item, str) and item.startswith("SET s3_")
+        ]
+        assert set_s3, "nessun SET s3_* eseguito"
+        assert min(set_s3) > load_idx
+        assert any("s3_endpoint = 'storage.googleapis.com'" in str(calls[i]) for i in set_s3)
 
     def test_bootstrap_error_closes_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
         closed = {"value": False}

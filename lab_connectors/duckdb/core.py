@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -135,7 +135,7 @@ def _apply_env_settings(con: duckdb.DuckDBPyConnection) -> None:
 def open_connection(
     database: str = ":memory:",
     extensions: list[str] | None = None,
-    config: dict[str, Any] | None = None,
+    config: Mapping[str, Any] | None = None,
     client: str | None = None,
 ) -> Any:
     """Apre una connessione DuckDB con la config del Lab, senza context manager.
@@ -182,7 +182,7 @@ def open_connection(
 def safe_connect(
     database: str = ":memory:",
     extensions: list[str] | None = None,
-    config: dict[str, Any] | None = None,
+    config: Mapping[str, Any] | None = None,
     client: str | None = None,
 ) -> Generator[Any, None, None]:
     """Context manager per connessioni DuckDB.
@@ -242,7 +242,7 @@ def gcs_connect(
     needs_httpfs = s.startswith(("s3://", "s3:/", "gs://", "gs:/"))
     if needs_httpfs:
         with safe_connect(
-            database=database, extensions=["httpfs"], config={**gcs_httpfs_config()}
+            database=database, extensions=["httpfs"], config=gcs_httpfs_config()
         ) as con:
             yield con
     else:
