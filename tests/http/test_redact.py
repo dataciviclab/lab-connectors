@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
 import traceback
 
 import pytest
@@ -577,6 +579,45 @@ def test_redact_exception_str_che_solleva_errore_con_firma() -> None:
     sanitized = redact_exception(BadStr("x"))
     assert isinstance(sanitized, RuntimeError)
     _assert_no_secret(sanitized)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        """
+class SingleError(Exception):
+    def __str__(self):
+        return "boom " + URL
+
+try:
+    raise SingleError("x")
+except SingleError as exc:
+    raise redact_exception(exc)
+""",
+        """
+try:
+    raise ExceptionGroup("g " + URL, [ValueError("child " + URL)])
+except ExceptionGroup as exc:
+    raise redact_exception(exc)
+""",
+    ],
+)
+def test_redact_exception_non_gestita_in_sottoprocesso_non_espone_firma(body: str) -> None:
+    """Regressione Python 3.12: l'interprete legge il campo C suppress_context."""
+    script = (
+        "from lab_connectors.http import redact_exception\n"
+        'URL = "https://storage.googleapis.com/b/f?X-Goog-Signature=TOPSECRET"\n' + body
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert result.stderr.strip()
+    assert "TOPSECRET" not in result.stderr
 
 
 def test_redact_exception_repr_che_solleva_errore_con_firma() -> None:

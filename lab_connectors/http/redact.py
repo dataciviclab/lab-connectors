@@ -29,6 +29,15 @@ _URL_RE = re.compile(r"https?://[^\s'\"<>]+|[A-Za-z0-9._~%/:-]+\?[^\s'\"<>]+")
 _MAX_DEPTH = 32
 _DEEP_PLACEHOLDER = "<redacted: depth limit>"
 _GENERIC_REDACTED_MESSAGE = "errore redatto: dettagli non disponibili"
+_SUPPRESS_CONTEXT_DESCRIPTOR: Any = BaseException.__dict__["__suppress_context__"]
+
+
+def _set_suppress_context(exc: BaseException) -> None:
+    """Imposta il campo C ``suppress_context`` (Python 3.12 legge quello, non la property)."""
+    try:
+        _SUPPRESS_CONTEXT_DESCRIPTOR.__set__(exc, True)
+    except Exception:
+        pass
 
 
 class _RedactedRuntimeError(RuntimeError):
@@ -496,7 +505,9 @@ def redact_exception[E: BaseException](
     if _memo is not None or _depth != 0:
         return _redact_exception_inner(exc, _memo, _depth)
     try:
-        result = _redact_exception_inner(exc, None, 0)
-        return _verify_redaction(result)
+        result = _verify_redaction(_redact_exception_inner(exc, None, 0))
     except Exception:
-        return cast(E, _RedactedError(_GENERIC_REDACTED_MESSAGE))
+        result = cast(E, _RedactedError(_GENERIC_REDACTED_MESSAGE))
+    if result is not exc:
+        _set_suppress_context(result)
+    return result
