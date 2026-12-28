@@ -1,42 +1,50 @@
 # lab-connectors — Libreria condivisa del DataCivicLab
 
-Package Python condiviso per i repo del DataCivicLab: infrastruttura riusata
-da più repo (HTTP client, MCP server core, client GCS, path contract GCS,
-context manager DuckDB, utility per test).
+Package Python condiviso per i repo del DataCivicLab: servizi condivisi
+(HTTP client, MCP server core, client GCS, path contract GCS, DuckDB,
+registry, discovery, formatters, branding, utility per test).
 
-## Package
+## Package e moduli ufficiali
 
-| Package | Cosa fa |
+| Package / modulo | Cosa fa |
 |---|---|
-| [`lab_connectors.http`](#http) | HTTP client con SSL fallback, retry, timeout, circuit breaker |
-| [`lab_connectors.mcp`](#mcp) | Infrastruttura server MCP: factory, error handling, logging, cache |
-| [`lab_connectors.gcs`](#gcs) | Client GCS (list, upload, verify) + path contract canonici |
-| [`lab_connectors.duckdb`](#duckdb) | Context manager connessioni DuckDB + query helpers |
-| [`lab_connectors.registry`](#registry) | Modelli e client per registry/registry.json |
-| [`lab_connectors.testing`](#testing) | Fake HTTP client e utility per test |
+| [`lab_connectors.http`](docs/api-reference.md#lab_connectorshttp) | HTTP client con SSL fallback, retry, timeout, circuit breaker; SPARQL; probe; redazione URL firmati |
+| [`lab_connectors.gcs`](docs/api-reference.md#lab_connectorsgcs) | Client GCS (list, upload, verify) + path contract canonici |
+| [`lab_connectors.duckdb`](docs/api-reference.md#lab_connectorsduckdb) | Connessioni DuckDB (`safe_connect`, `open_connection`, `gcs_connect`) |
+| `lab_connectors.duckdb.queries` | Query helpers high-level per clean/mart |
+| `lab_connectors.duckdb.sql_page` | Pagina SQL Streamlit condivisa (`render_sql_query`) |
+| [`lab_connectors.registry`](docs/api-reference.md#lab_connectorsregistry) | Modelli, client e utility per `registry/registry.json` |
+| [`lab_connectors.discovery`](docs/api-reference.md#lab_connectorsdiscovery) | Primitive condivise di source exploration |
+| [`lab_connectors.mcp`](docs/api-reference.md#lab_connectorsmcp) | Infrastruttura server MCP: factory, error handling, logging, cache |
+| [`lab_connectors.formatters`](docs/api-reference.md#lab_connectorsformatters) | Formattazione numerica italiana |
+| [`lab_connectors.branding`](docs/api-reference.md#lab_connectorsbranding) | Marchio e attribuzione per dashboard Streamlit |
+| `lab_connectors.theme` (Legacy) | Generatore config tema Streamlit, congelato in attesa di decisione |
+| [`lab_connectors.testing`](docs/api-reference.md#lab_connectorstesting) | `FakeHttpClient`, `fake_response` e CLI `audit-test-markers` |
 
-Dettaglio API completo: [docs/api-reference.md](docs/api-reference.md)
+Stati API (**Stable / Legacy / Deprecated / Internal**) e matrice completa dei simboli sono in [docs/api-reference.md](docs/api-reference.md#stati-api-e-matrice-di-stabilità). Import canonico: dal package o dal modulo ufficiale indicato; la radice `lab_connectors` mantiene solo gli export lazy di compatibilità.
 
 ---
 
 ## Installazione
 
 ```bash
-# Solo HTTP client
+# Solo client HTTP / registry / GCS path contract
 pip install lab-connectors
 
 # Con MCP core
 pip install lab-connectors[mcp]
 
-# Con DuckDB safe_connect
+# Con DuckDB (safe_connect, query helpers, sql_page)
 pip install lab-connectors[duckdb]
 
-# Con GCS
+# Con SDK GCS
 pip install lab-connectors[gcs]
 
 # Sviluppo locale (tutto)
 pip install -e ".[dev,mcp,gcs,duckdb]"
 ```
+
+Per i consumer si raccomanda una versione esplicita da PyPI (o un pin equivalente); `main` non è una dipendenza stabile.
 
 ## HTTP client
 
@@ -50,8 +58,11 @@ result = client.get("https://www.dati.salute.gov.it/sitemap-0.xml")
 assert result.is_ok
 ```
 
-Include anche client SPARQL (`execute_sparql`, `discover_graphs`) e
-`download()` per file binari con stesso fallback/retry.
+Include anche client SPARQL (`execute_sparql`, `discover_graphs`, `parse_sparql_xml`,
+`fetch_csv`, `infer_schema`), `probe_url_headers()` per la verifica degli header
+della fonte, `ResponseLike` come contratto minimo della risposta e `download()`
+per file binari con stesso fallback/retry. Tutti gli import pubblici sono da
+`lab_connectors.http`.
 
 ## MCP server core
 
@@ -77,14 +88,21 @@ con `resolve()`, `gs_url()`, `https_url()`. Include upload/verifica
 (`upload_file`, `upload_string`, `object_exists`).
 
 ```python
-from lab_connectors.gcs.paths import resolve, location_urls
+from lab_connectors.gcs import resolve, location_urls, public_url
 
 path = resolve("clean_parquet", slug="ispra_ru_base", year=2024)
 # → "ispra_ru_base/2024/ispra_ru_base_2024_clean.parquet"
 
 # location.path del registry → URL leggibili da DuckDB
 urls = location_urls({"path": "gs://dataciviclab-clean/p/s/2024/s_2024_clean.parquet"})
+
+# gs:// o s3:// → URL HTTPS pubblico
+public_url("gs://dataciviclab-clean/p/s/file.parquet")
 ```
+
+Tutti gli export GCS (client, path contract, `signed_url`/`clean_url`, `expand_glob`,
+`get_bucket`, `load_contract`, `clear_glob_cache`, …) si importano da
+`lab_connectors.gcs`.
 
 `location_urls()` è il contratto unico per "location del registry → file
 leggibili": gestisce path puntuali, glob multi-anno (`*` sostituito con
@@ -110,18 +128,31 @@ e `probe_url_headers()`.
 Context manager che elimina il pattern `connect() + try/finally + close()`.
 
 ```python
-from lab_connectors.duckdb import safe_connect, gcs_connect
+from lab_connectors.duckdb import safe_connect, open_connection, gcs_connect, gcs_httpfs_config
 
 with safe_connect(":memory:") as con:
     result = con.execute("SELECT 1 AS x").fetchall()
+
+# Connessione persistente (chiusura a carico del chiamante)
+con = open_connection(":memory:", extensions=["httpfs"], config=gcs_httpfs_config())
+try:
+    con.execute("SELECT 1").fetchone()
+finally:
+    con.close()
 ```
 
 `gcs_connect()` legge parquet direttamente da GCS: URL `https://...` in modo
 nativo (senza estensioni, stabile); path `gs://...` o `s3://...` — inclusi
 glob multi-year come `gs://bucket/slug/*/*.parquet` — caricando httpfs.
+`gcs_httpfs_config()` restituisce una copia indipendente della configurazione
+httpfs/GCS; `GCS_S3_CONFIG` è deprecato. La connessione accetta un `Mapping`
+(quindi anche il `TypedDict` `GcsHttpfsConfig`).
 
-`load_mart_table()`, `load_clean()`, `query_clean()` caricano dati da GCS
-come DataFrame — il punto di partenza per le dashboard Streamlit:
+`load_mart_table()`, `load_clean()`, `query_clean()`, `load_mart_flat()`,
+`count_rows()`, `detect_local_root()` e `years_from_registry()` (quest'ultima
+**Legacy**: restituisce solo gli estremi del `period`; usare `year_range` o
+`published_years` del registry) caricano dati da GCS come DataFrame — il punto
+di partenza per le dashboard Streamlit:
 
 ```python
 from lab_connectors.duckdb.queries import load_mart_table, query_clean
@@ -139,6 +170,10 @@ Le funzioni accettano `source="auto"|"local"|"gcs"` e, per il caso
 "`out/data` parziale", `fallback_remote=True` (riprova una volta su GCS quando
 il file locale manca). Con `registry=` il prefix GCS viene derivato da
 `location.path`, senza hardcodarlo nella dashboard.
+
+`render_sql_query()` del modulo ufficiale `lab_connectors.duckdb.sql_page` monta
+la pagina SQL Streamlit condivisa; richiede `streamlit` nel consumer e `pandas`
+dall'extra `[duckdb]`.
 
 ## Registry
 
@@ -159,26 +194,43 @@ for sig in reg.signals:
 ```
 
 `registry_to_dict()` converte le dataclass in dict per backward compat.
+Tutti i modelli e le utility si importano da `lab_connectors.registry`.
 
-Utility condivise per i consumer:
+Utility condivise per i consumer (tutte da `lab_connectors.registry`):
 
 ```python
 from lab_connectors.registry import (
     latest_published_year,   # ultimo anno con partizione pubblicata
     to_url_slug,             # slug interno → slug URL pubblico (Explorer)
     year_range,              # tutti gli anni del period (non solo start/end)
+    normalize_prefix,        # prefisso GCS con slash finale
+    clean_location,          # location clean derivata dal contratto v2
+    mart_location,           # location mart derivata dal contratto v2
 )
 
 to_url_slug("istat_housing_crowding")          # "housing-crowding"
 latest_published_year(reg, "ispra_ru_base")    # 2024
 year_range(reg, slug="ispra_ru_base")          # [2019, ..., 2024]
+normalize_prefix("open-politica")              # "open-politica/"
 ```
+
+## Discovery, formattazione e branding
+
+- **`lab_connectors.discovery`** — primitive condivise di source exploration:
+  link extraction (`extract_data_links`, `group_links`), classificazione URL
+  (`is_sdmx_url`, `resolve_preview_kind`), inferenze (`infer_years`, `infer_topics`).
+- **`lab_connectors.formatters`** — `fmt_eur`, `fmt_num`, `fmt_pct`, `fmt_usd`.
+- **`lab_connectors.branding`** — `apply_branding` per il marchio delle dashboard
+  Streamlit; richiede `streamlit` nel consumer.
+- **`lab_connectors.theme`** — **Legacy/congelato**, in attesa di decisione:
+  non usare in nuovi consumer.
 
 ## Testing
 
-`FakeHttpClient` sostituisce le chiamate HTTP reali con risposte pre-configurate,
-senza monkeypatch. CLI `audit-test-markers` per verificare la copertura dei
-marker pytest obbligatori.
+`FakeHttpClient` e `fake_response` (i soli nomi in `lab_connectors.testing.__all__`)
+sostituiscono le chiamate HTTP reali con risposte pre-configurate, senza
+monkeypatch. CLI `audit-test-markers` per verificare la copertura dei marker
+pytest obbligatori.
 
 ## Cosa NON sta qui
 
