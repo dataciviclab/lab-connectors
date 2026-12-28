@@ -6,6 +6,7 @@ import hashlib
 import json
 import xml.etree.ElementTree as ET
 from importlib import resources
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -124,6 +125,61 @@ def test_variante_auto_senza_tema_usa_chiaro():
         apply_branding()
 
         assert mock_st.logo.call_args[0][0].endswith("symbol.svg")
+
+
+def _st_con_tema(tipo, **opzioni):
+    mock_st = MagicMock()
+    mock_st.context.theme.type = tipo
+    mock_st.get_option.side_effect = lambda chiave: opzioni.get(chiave.removeprefix("theme."))
+    return mock_st
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("variant", "tipo", "marchio", "icona"),
+    [
+        ("auto", "light", "symbol.svg", "favicon.svg"),
+        ("auto", "dark", "symbol-on-dark.svg", "favicon-dark.svg"),
+        ("light", "dark", "symbol.svg", "favicon.svg"),
+        ("dark", "light", "symbol-on-dark.svg", "favicon-dark.svg"),
+    ],
+)
+def test_icona_a_barra_chiusa_segue_la_variante(variant, tipo, marchio, icona):
+    """L'icona dell'intestazione usa la stessa variante del marchio nella barra."""
+    mock_st = _st_con_tema(tipo)
+
+    with patch.dict("sys.modules", {"streamlit": mock_st}):
+        from lab_connectors.branding import apply_branding
+
+        apply_branding(variant=variant)
+
+    call = mock_st.logo.call_args
+    assert Path(call.args[0]).name == marchio
+    assert Path(call.kwargs["icon_image"]).name == icona
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("opzioni", "tipo", "atteso"),
+    [
+        # Primo caricamento: Streamlit riporta il tema del sistema, non dell'app.
+        ({"backgroundColor": "#0e1117"}, "light", "dark"),
+        ({"base": "dark"}, "light", "dark"),
+        ({"base": "light"}, "dark", "light"),
+        ({"base": "dark", "backgroundColor": "#FFFFFF"}, "dark", "light"),
+        # Colore non esadecimale: vale `base`, poi il tema riportato da Streamlit.
+        ({"base": "dark", "backgroundColor": "navy"}, "light", "dark"),
+        ({"backgroundColor": "navy"}, "dark", "dark"),
+        ({}, "dark", "dark"),
+        ({}, None, "light"),
+    ],
+)
+def test_tema_fissato_nella_configurazione(opzioni, tipo, atteso):
+    """Il tema in config.toml prevale su quello riportato al primo caricamento."""
+    with patch.dict("sys.modules", {"streamlit": _st_con_tema(tipo, **opzioni)}):
+        from lab_connectors.branding import detect_variant
+
+        assert detect_variant() == atteso
 
 
 @pytest.mark.pure_unit
