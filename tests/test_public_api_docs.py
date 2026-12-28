@@ -27,26 +27,39 @@ PACKAGE_MODULES = (
     "lab_connectors.theme",
 )
 
-OFFICIAL_MODULES = {
-    "lab_connectors.duckdb.queries": {
-        "stable": {
-            "load_mart_table",
-            "load_mart_all_years",
-            "load_mart_flat",
-            "load_clean",
-            "query_clean",
-            "count_rows",
-            "detect_local_root",
-        },
-        "legacy": {"years_from_registry"},
-        "deprecated": set(),
-    },
-    "lab_connectors.duckdb.sql_page": {
-        "stable": {"render_sql_query"},
-        "legacy": set(),
-        "deprecated": set(),
-    },
+OFFICIAL_MODULES = (
+    "lab_connectors.duckdb.queries",
+    "lab_connectors.duckdb.sql_page",
+)
+# I moduli ufficiali con __all__ lo usano come fonte; fallback solo se assente.
+OFFICIAL_MODULE_FALLBACK_EXPORTS = {
+    "lab_connectors.duckdb.sql_page": {"render_sql_query"},
 }
+OFFICIAL_LEGACY_NAMES = {
+    ("lab_connectors.duckdb.queries", "years_from_registry"),
+}
+OFFICIAL_DEPRECATED_NAMES: set[tuple[str, str]] = set()
+
+
+def _official_module_exports(module_name: str) -> set[str]:
+    module = importlib.import_module(module_name)
+    names = getattr(module, "__all__", None)
+    if names is None:
+        names = OFFICIAL_MODULE_FALLBACK_EXPORTS.get(module_name)
+    assert names is not None, f"{module_name} senza __all__ né fallback"
+    return set(names)
+
+
+def _official_module_states(module_name: str) -> dict[str, set[str]]:
+    names = _official_module_exports(module_name)
+    legacy = {n for n in names if (module_name, n) in OFFICIAL_LEGACY_NAMES}
+    deprecated = {n for n in names if (module_name, n) in OFFICIAL_DEPRECATED_NAMES}
+    return {
+        "stable": names - legacy - deprecated,
+        "legacy": legacy,
+        "deprecated": deprecated,
+    }
+
 
 BACKTICK_RE = re.compile(r"`([^`]+)`")
 MATRIX_HEADING = "## Stati API e matrice di stabilità"
@@ -100,7 +113,8 @@ def _expected_exports() -> dict[str, dict[str, set[str]]]:
         "legacy": set(lab_connectors.__all__),
         "deprecated": set(),
     }
-    expected.update(OFFICIAL_MODULES)
+    for module_name in OFFICIAL_MODULES:
+        expected[module_name] = _official_module_states(module_name)
     return expected
 
 
@@ -120,14 +134,16 @@ def test_matrix_covers_every_public_symbol_once() -> None:
 
 
 def test_official_modules_are_importable_and_documented() -> None:
-    """I moduli ufficiali queries/sql_page esistono e sono elencati nella matrice."""
+    """I moduli ufficiali espongono __all__ e coincidono con la matrice."""
     matrix = _parse_matrix()
-    for module_name, expected in OFFICIAL_MODULES.items():
+    for module_name in OFFICIAL_MODULES:
         module = importlib.import_module(module_name)
-        names = set().union(*expected.values())
+        names = _official_module_exports(module_name)
         for name in names:
+            assert not name.startswith("_"), f"{module_name}.__all__ contiene {name!r}"
             assert hasattr(module, name), f"{module_name}.{name} mancante"
         assert set().union(*matrix[module_name].values()) == names
+        assert matrix[module_name] == _official_module_states(module_name)
 
 
 @pytest.mark.parametrize(

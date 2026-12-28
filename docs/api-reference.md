@@ -18,7 +18,7 @@ Matrice dei simboli esportati (per i moduli ufficiali `duckdb.queries` e `duckdb
 | `lab_connectors.http` | `CircuitOpenError`, `HttpClient`, `HttpFallbackError`, `HttpResult`, `ResponseLike`, `curl_sparql`, `discover_graphs`, `download`, `execute_sparql`, `execute_sparql_rows`, `execute_sparql_rows_curl`, `fetch_csv`, `infer_schema`, `is_signed_url`, `parse_sparql_xml`, `probe_url_headers`, `redact_exception`, `redact_url`, `redact_urls` | — | — |
 | `lab_connectors.gcs` | `GcsObjectError`, `list_objects`, `object_exists`, `upload_file`, `upload_string`, `CLEAN_BUCKET`, `MART_BUCKET`, `clean_url`, `clear_glob_cache`, `expand_glob`, `get_bucket`, `glob_to_regex`, `gs_url`, `https_url`, `load_contract`, `location_urls`, `mart_parquet`, `parse_gs_url`, `pipeline_run`, `public_url`, `resolve`, `signed_url` | — | — |
 | `lab_connectors.duckdb` | `GcsHttpfsConfig`, `gcs_connect`, `gcs_httpfs_config`, `open_connection`, `safe_connect` | — | `GCS_S3_CONFIG` |
-| `lab_connectors.duckdb.queries` | `load_mart_table`, `load_mart_all_years`, `load_mart_flat`, `load_clean`, `query_clean`, `count_rows`, `detect_local_root` | `years_from_registry` | — |
+| `lab_connectors.duckdb.queries` | `SourceMode`, `is_missing_local_file_error`, `load_mart_table`, `load_mart_all_years`, `load_mart_flat`, `load_clean`, `query_clean`, `count_rows`, `detect_local_root` | `years_from_registry` | — |
 | `lab_connectors.duckdb.sql_page` | `render_sql_query` | — | — |
 | `lab_connectors.registry` | `URL_SLUG_OVERRIDES`, `Column`, `Dataset`, `Location`, `Mart`, `Registry`, `Run`, `Signal`, `clean_location`, `latest_published_year`, `load_registry`, `load_registry_github`, `load_registry_local`, `load_registry_url`, `mart_location`, `normalize_prefix`, `published_years`, `registry_to_dict`, `to_url_slug`, `year_range` | — | — |
 | `lab_connectors.mcp` | `CacheStats`, `ErrorCode`, `McpError`, `McpLogger`, `TtlCache`, `create_mcp_server`, `get_mcp_logger`, `guard`, `guard_timed` | — | — |
@@ -524,8 +524,10 @@ Carica clean/mart da GCS come DataFrame, usando il path contract. È un modulo p
 
 ```python
 from lab_connectors.duckdb.queries import (
+    SourceMode,
     count_rows,
     detect_local_root,
+    is_missing_local_file_error,
     load_clean,
     load_mart_all_years,
     load_mart_flat,
@@ -533,6 +535,8 @@ from lab_connectors.duckdb.queries import (
     query_clean,
 )
 ```
+
+`SourceMode` è il tipo letterale `Literal["auto", "local", "gcs"]` accettato dal parametro `source`. `is_missing_local_file_error(exc)` restituisce `True` quando l'eccezione DuckDB indica un file locale mancante (usata dal fallback remoto).
 
 #### `load_mart_table(slug, table, year, *, prefix="")`
 
@@ -552,7 +556,7 @@ Carica un mart table per tutti gli anni (UNIONByName).
 
 Carica il clean layer per uno slug, tutti gli anni.
 
-#### `query_clean(slug, sql, years=None, *, prefix="", table_alias="clean_input")`
+#### `query_clean(slug, sql, years, *, prefix="", table_alias="clean_input")`
 
 Esegue SQL con CTE virtuale sul clean layer.
 
@@ -639,7 +643,7 @@ Ogni dataclass ha `from_dict(d)` per parsing sicuro da dict JSON.
 
 | Dataclass | Campi chiave |
 |-----------|-------------|
-| `Registry` | schema_version, repo, source_repo, updated_at, datasets, marts, signals, checks, codelists, gcs_prefix, clean_layout |
+| `Registry` | schema_version, repo, source_repo, updated_at, datasets, marts, signals, entities, checks, codelists, gcs_prefix, clean_layout |
 | `Dataset` | slug, name, description, period, columns, location, mart_refs, partitions, last_run (+ `years`, `clean_rows`) |
 | `Mart` | slug, dataset, table, layout, year, location, primary_key |
 | `Signal` | id, status (ok/warn/error), detail, run |
@@ -650,6 +654,8 @@ Ogni dataclass ha `from_dict(d)` per parsing sicuro da dict JSON.
 ### Client e utility
 
 ```python
+from pathlib import Path
+
 from lab_connectors.registry import (
     load_registry,
     load_registry_github,
@@ -764,7 +770,7 @@ from lab_connectors.discovery import (
     resolve_preview_kind,
 )
 
-links = extract_data_links(html_text, base_url="https://example.org")
+links = extract_data_links("https://example.org", html_text)
 kind = resolve_preview_kind("https://example.org/data.csv", content_type="text/csv")
 ```
 

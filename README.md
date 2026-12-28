@@ -180,6 +180,8 @@ dall'extra `[duckdb]`.
 Modelli e client per `registry/registry.json` — il catalogo degli artifact di ogni repo.
 
 ```python
+from pathlib import Path
+
 from lab_connectors.registry import load_registry
 
 reg = load_registry(Path("rna-aiuti-stato/registry/registry.json"))
