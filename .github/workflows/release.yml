@@ -25,9 +25,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v6
+      - uses: dataciviclab/.github/actions/python-setup@main
         with:
           python-version: "3.12"
+          install-extras: "dev,mcp,gcs,duckdb"
+          extra-packages: "build twine"
 
       - name: Tag su main e versione del pacchetto coincidono
         run: |
@@ -41,11 +43,6 @@ jobs:
               raise SystemExit(f"tag {tag!r} diverso da v{version}")
           print(f"versione {version} confermata dal tag {tag} su main")
           PY
-
-      - name: Installa dipendenze di test e build
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,mcp,gcs,duckdb]" build twine
 
       - name: Test suite offline (senza smoke)
         run: |
@@ -74,7 +71,7 @@ jobs:
           print("wheel smoke OK")
           PY
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -87,7 +84,7 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
