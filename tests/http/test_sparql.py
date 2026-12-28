@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from lab_connectors.http import parse_sparql_xml
 from lab_connectors.http.sparql import (
     _binding_value,
     _bindings_to_csv,
@@ -18,7 +19,6 @@ from lab_connectors.http.sparql import (
     _compact_uri,
     _ensure_str_list,
     _looks_like_csv,
-    _parse_sparql_xml,
     curl_sparql,
     discover_graphs,
     execute_sparql,
@@ -133,7 +133,7 @@ class TestPureFunctions:
         assert lines[1] == "1,x"
         assert lines[2] == "2,y"
 
-    # ── _parse_sparql_xml ──────────────────────────────────────────────
+    # ── parse_sparql_xml ───────────────────────────────────────────────
 
     @pytest.mark.pure_unit
     def test_parse_sparql_xml_literal_and_uri(self):
@@ -153,7 +153,7 @@ class TestPureFunctions:
     </result>
   </results>
 </sparql>"""
-        result = _parse_sparql_xml(xml)
+        result = parse_sparql_xml(xml)
         assert len(result) == 2
         assert result[0]["x"]["type"] == "literal"
         assert result[0]["x"]["value"] == "First"
@@ -172,7 +172,7 @@ class TestPureFunctions:
   <results>
   </results>
 </sparql>"""
-        assert _parse_sparql_xml(xml) == []
+        assert parse_sparql_xml(xml) == []
 
     @pytest.mark.pure_unit
     def test_parse_sparql_xml_no_results_elem(self):
@@ -182,7 +182,7 @@ class TestPureFunctions:
     <variable name="x"/>
   </head>
 </sparql>"""
-        assert _parse_sparql_xml(xml) == []
+        assert parse_sparql_xml(xml) == []
 
     @pytest.mark.pure_unit
     def test_parse_sparql_xml_typed_literal(self):
@@ -197,7 +197,7 @@ class TestPureFunctions:
     </result>
   </results>
 </sparql>"""
-        result = _parse_sparql_xml(xml)
+        result = parse_sparql_xml(xml)
         assert len(result) == 1
         assert result[0]["cnt"]["type"] == "literal"
         assert result[0]["cnt"]["value"] == "42"
@@ -216,7 +216,7 @@ class TestPureFunctions:
     </result>
   </results>
 </sparql>"""
-        result = _parse_sparql_xml(xml)
+        result = parse_sparql_xml(xml)
         assert len(result) == 1
         assert result[0]["s"]["type"] == "bnode"
         assert result[0]["s"]["value"] == "nodeID123"
@@ -514,3 +514,11 @@ class TestCurlSparql:
         # la query viaggia in un solo argomento, non spezzata
         assert sum(part.startswith("query=") for part in cmd) == 1
         assert ("-G" in cmd) is (method == "GET")
+
+
+@pytest.mark.pure_unit
+def test_parse_sparql_xml_private_alias_kept_for_compat():
+    """L'alias privato resta disponibile finché il consumer legacy non migra."""
+    from lab_connectors.http.sparql import _parse_sparql_xml
+
+    assert _parse_sparql_xml is parse_sparql_xml

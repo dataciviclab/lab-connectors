@@ -32,7 +32,7 @@ _RE_HAS_LIMIT = re.compile(r"\bLIMIT\s+\d+", re.IGNORECASE)
 _SPARQL_NS = "http://www.w3.org/2005/sparql-results#"
 
 
-def _parse_sparql_xml(xml_text: str) -> list[dict[str, Any]]:
+def parse_sparql_xml(xml_text: str) -> list[dict[str, Any]]:
     """Parsa SPARQL Results XML in list[dict] identico al formato JSON.
 
     Standard: SPARQL 1.1 Query Results XML Format (W3C).
@@ -109,7 +109,7 @@ def _sparql_post(
         content_type = (resp.headers.get("Content-Type") or "").lower()
 
         if "sparql-results+xml" in content_type:
-            return _parse_sparql_xml(resp.text)
+            return parse_sparql_xml(resp.text)
         payload = resp.json()
         return ((payload.get("results") or {}).get("bindings")) or []
     except Exception:
@@ -134,11 +134,15 @@ def _sparql_get(
         content_type = (resp.headers.get("Content-Type") or "").lower()
 
         if "sparql-results+xml" in content_type:
-            return _parse_sparql_xml(resp.text)
+            return parse_sparql_xml(resp.text)
         payload = resp.json()
         return ((payload.get("results") or {}).get("bindings")) or []
     except Exception:
         return None
+
+
+# Alias privato di compatibilità per il consumer legacy; non è API pubblica.
+_parse_sparql_xml = parse_sparql_xml
 
 
 def execute_sparql(

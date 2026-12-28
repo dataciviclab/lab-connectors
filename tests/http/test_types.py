@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import pytest
+import requests
 
+from lab_connectors.http import ResponseLike
+from lab_connectors.http.client import _SimpleResponse
 from lab_connectors.http.types import HttpFallbackError, HttpResult
 from lab_connectors.testing import fake_response
 
@@ -102,3 +105,42 @@ class TestHttpResult:
         assert result.response is not None
         assert result.response.status_code == 500
         assert result.response.ok is False
+
+
+class TestResponseLike:
+    """ResponseLike is the minimal structural contract of HttpResult.response."""
+
+    REQUIRED_MEMBERS = (
+        "status_code",
+        "headers",
+        "url",
+        "reason",
+        "ok",
+        "text",
+        "content",
+        "json",
+        "raise_for_status",
+    )
+
+    def test_builtin_responses_expose_protocol_members(self) -> None:
+        """requests.Response, _SimpleResponse and _FakeResponse match the Protocol."""
+        requests_response = requests.Response()
+        requests_response.status_code = 200
+        requests_response.reason = "OK"
+        requests_response._content = b"ok"
+        requests_response.headers = {}
+        responses = [
+            requests_response,
+            _SimpleResponse(b"ok"),
+            fake_response(200, "ok"),
+        ]
+        for response in responses:
+            for member in self.REQUIRED_MEMBERS:
+                assert hasattr(response, member), f"{type(response).__name__} manca {member}"
+            assert callable(response.json)
+            assert callable(response.raise_for_status)
+
+    def test_protocol_remains_minimal(self) -> None:
+        """Optional capabilities stay outside the guaranteed Protocol contract."""
+        assert ResponseLike is not None
+        assert not getattr(ResponseLike, "_is_runtime_protocol", False)

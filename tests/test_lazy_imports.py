@@ -9,11 +9,52 @@ Verifies that:
 
 from __future__ import annotations
 
+import subprocess
 import sys
 
 import pytest
 
 pytestmark = pytest.mark.contract
+
+
+def _run_fresh_import(code: str) -> None:
+    """Esegue del codice in un interprete pulito (nessun modulo già importato)."""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+class TestNewExportsStayLazy:
+    """I nuovi export P1 non caricano dipendenze opzionali o pesanti."""
+
+    def test_duckdb_helpers_do_not_import_duckdb_or_pandas(self) -> None:
+        _run_fresh_import(
+            "import sys\n"
+            "import lab_connectors.duckdb as d\n"
+            "assert callable(d.gcs_httpfs_config)\n"
+            "assert 'duckdb' not in sys.modules\n"
+            "assert 'pandas' not in sys.modules\n"
+        )
+
+    def test_http_new_exports_do_not_import_streamlit_or_mcp(self) -> None:
+        _run_fresh_import(
+            "import sys\n"
+            "from lab_connectors.http import parse_sparql_xml, probe_url_headers, ResponseLike\n"
+            "assert 'streamlit' not in sys.modules\n"
+            "assert 'mcp' not in sys.modules\n"
+        )
+
+    def test_gcs_new_export_does_not_import_google_sdk(self) -> None:
+        _run_fresh_import(
+            "import sys\n"
+            "from lab_connectors.gcs import public_url\n"
+            "assert 'google' not in sys.modules\n"
+        )
 
 
 def _has_fastmcp_in_modules() -> bool:

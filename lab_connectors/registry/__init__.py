@@ -22,7 +22,7 @@ from lab_connectors.registry.client import (
     load_registry_url,
     registry_to_dict,
 )
-from lab_connectors.registry.locations import clean_location, mart_location
+from lab_connectors.registry.locations import clean_location, mart_location, normalize_prefix
 from lab_connectors.registry.models import (
     Column,
     Dataset,
@@ -50,6 +50,7 @@ __all__ = [
     "load_registry_local",
     "load_registry_url",
     "mart_location",
+    "normalize_prefix",
     "published_years",
     "registry_to_dict",
     "to_url_slug",

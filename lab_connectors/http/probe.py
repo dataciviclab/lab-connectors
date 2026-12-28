@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from lab_connectors.http import HttpClient
+from lab_connectors.http.client import HttpClient
 from lab_connectors.http.redact import redact_exception, redact_urls
 from lab_connectors.http.types import CircuitOpenError, HttpFallbackError
 

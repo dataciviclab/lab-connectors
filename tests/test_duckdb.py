@@ -14,7 +14,13 @@ pytest.importorskip("duckdb")
 
 import duckdb
 
-from lab_connectors.duckdb import gcs_connect, open_connection, safe_connect
+from lab_connectors.duckdb import (
+    GcsHttpfsConfig,
+    gcs_connect,
+    gcs_httpfs_config,
+    open_connection,
+    safe_connect,
+)
 from lab_connectors.duckdb.core import GCS_S3_CONFIG
 
 pytestmark = pytest.mark.contract
@@ -227,6 +233,17 @@ class TestGcsConnect:
             r = con.execute("SELECT 1 AS x").fetchall()
         assert r == [(1,)]
 
+    def test_gcs_connect_ignores_legacy_mutable_config(self) -> None:
+        """gcs_connect usa gcs_httpfs_config(), non il dict legacy mutabile."""
+        with (
+            unittest.mock.patch("lab_connectors.duckdb.core.safe_connect") as mock_sc,
+            unittest.mock.patch.dict(GCS_S3_CONFIG, {"s3_endpoint": "mutated.example"}),
+        ):
+            with gcs_connect("gs://dataciviclab-clean/slug/*/*.parquet"):
+                pass
+        config = mock_sc.call_args.kwargs["config"]
+        assert config["s3_endpoint"] == "storage.googleapis.com"
+
     @pytest.mark.parametrize("prefix", ["gs://", "gs:/"])
     def test_gs_url_routes_to_httpfs(self, prefix: str) -> None:
         """Path gs:// e gs:/ (anche glob multi-file) instradano su httpfs.
@@ -330,6 +347,27 @@ class TestClientName:
         assert value and value[0] == "dcl-unknown/0"
 
 
+class TestGcsHttpfsConfig:
+    """`gcs_httpfs_config()` — copia difensiva della configurazione httpfs GCS."""
+
+    def test_values_and_types(self) -> None:
+        cfg: GcsHttpfsConfig = gcs_httpfs_config()
+        assert cfg == {
+            "s3_endpoint": "storage.googleapis.com",
+            "s3_region": "auto",
+            "s3_access_key_id": "",
+            "s3_secret_access_key": "",
+            "s3_use_ssl": "true",
+        }
+        assert all(isinstance(v, str) for v in cfg.values())
+
+    def test_returns_independent_copy(self) -> None:
+        first = gcs_httpfs_config()
+        first["s3_endpoint"] = "changed.example"
+        assert gcs_httpfs_config()["s3_endpoint"] == "storage.googleapis.com"
+        assert GCS_S3_CONFIG["s3_endpoint"] == "storage.googleapis.com"
+
+
 class TestOpenConnection:
     """`open_connection` — stessa config di safe_connect, senza context manager."""
 
@@ -340,6 +378,27 @@ class TestOpenConnection:
             value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
             assert value and value[0] == "dcl-dashboard/1.0"
             assert con.execute("SELECT 1").fetchone() == (1,)
+        finally:
+            con.close()
+
+    def test_memory_limit_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DUCKDB_MEMORY_LIMIT", "512MB")
+        con = open_connection()
+        try:
+            value = con.execute("SELECT current_setting('memory_limit')").fetchone()
+            assert value is not None and "MiB" in str(value[0])
+        finally:
+            con.close()
+
+    def test_env_threads_and_preserve_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DUCKDB_THREADS", "2")
+        monkeypatch.setenv("DUCKDB_PRESERVE_INSERTION_ORDER", "false")
+        con = open_connection()
+        try:
+            threads = con.execute("SELECT current_setting('threads')").fetchone()
+            preserve = con.execute("SELECT current_setting('preserve_insertion_order')").fetchone()
+            assert threads is not None and int(threads[0]) == 2
+            assert preserve is not None and str(preserve[0]).lower() in ("false", "0")
         finally:
             con.close()
 
@@ -366,5 +425,74 @@ class TestOpenConnection:
         try:
             value = con.execute("SELECT current_setting('custom_user_agent')").fetchone()
             assert value and value[0] == "dcl-persistente/2.0"
+        finally:
+            con.close()
+
+    def test_extensions_and_gcs_config_initialization_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Con config GCS, LOAD httpfs precede i SET s3_*; la connessione resta aperta."""
+        calls: list[object] = []
+
+        class _FakeCon:
+            closed = False
+
+            def execute(self, sql: str) -> None:
+                calls.append(sql)
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _FakeCon()
+
+        def fake_connect(database: str, config: dict[str, object] | None = None) -> _FakeCon:
+            calls.append(("connect", database, dict(config or {})))
+            return fake
+
+        monkeypatch.setattr(duckdb, "connect", fake_connect)
+        con = open_connection(extensions=["httpfs"], config=gcs_httpfs_config())
+        assert con is fake
+        assert fake.closed is False
+        assert "PRAGMA disable_progress_bar" in calls
+        load_idx = calls.index("LOAD httpfs")
+        set_s3 = [
+            i
+            for i, item in enumerate(calls)
+            if isinstance(item, str) and item.startswith("SET s3_")
+        ]
+        assert set_s3, "nessun SET s3_* eseguito"
+        assert min(set_s3) > load_idx
+        assert any("s3_endpoint = 'storage.googleapis.com'" in str(calls[i]) for i in set_s3)
+
+    def test_bootstrap_error_closes_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        closed = {"value": False}
+
+        class _BadCon:
+            def execute(self, sql: str) -> None:
+                if sql.startswith("LOAD httpfs"):
+                    raise RuntimeError("load failed")
+
+            def close(self) -> None:
+                closed["value"] = True
+
+        monkeypatch.setattr(duckdb, "connect", lambda database, config=None: _BadCon())
+        with pytest.raises(RuntimeError, match="load failed"):
+            open_connection(extensions=["httpfs"])
+        assert closed["value"] is True
+
+    @pytest.mark.smoke
+    def test_open_connection_httpfs_gcs_usable(self) -> None:
+        """Verifica reale (smoke): httpfs + config GCS leggono un parquet pubblico."""
+        url = "gs://dataciviclab-clean/catalog_inventory/catalog_inventory_latest.parquet"
+        con = open_connection(extensions=["httpfs"], config=gcs_httpfs_config())
+        try:
+            loaded = con.execute(
+                "SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'httpfs'"
+            ).fetchone()
+            assert loaded is not None and loaded[0] is True
+            endpoint = con.execute("SELECT current_setting('s3_endpoint')").fetchone()
+            assert endpoint is not None and endpoint[0] == "storage.googleapis.com"
+            row = con.execute(f"SELECT COUNT(*) FROM read_parquet('{url}')").fetchone()
+            assert row is not None and row[0] > 0
         finally:
             con.close()

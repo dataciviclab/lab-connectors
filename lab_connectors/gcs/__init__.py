@@ -28,6 +28,7 @@ from lab_connectors.gcs.paths import (
     mart_parquet,
     parse_gs_url,
     pipeline_run,
+    public_url,
     resolve,
     signed_url,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "mart_parquet",
     "parse_gs_url",
     "pipeline_run",
+    "public_url",
     "resolve",
     "signed_url",
 ]

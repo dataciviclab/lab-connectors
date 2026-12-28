@@ -30,25 +30,55 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 if TYPE_CHECKING:
     import duckdb
 
-# ── Configurazione DuckDB per bucket GCS pubblici via S3-compatible API ───────
-# Mantenuta per backward compat. Preferire HTTPS che non richiede httpfs
-# ed evita il bug DuckDB "Information loss on integer cast".
 
-GCS_S3_CONFIG: dict[str, str] = {
+class GcsHttpfsConfig(TypedDict):
+    """Configurazione DuckDB httpfs per i bucket GCS pubblici via API S3."""
+
+    s3_endpoint: str
+    s3_region: str
+    s3_access_key_id: str
+    s3_secret_access_key: str
+    s3_use_ssl: str
+
+
+# ── Configurazione DuckDB per bucket GCS pubblici via S3-compatible API ───────
+# Preferire HTTPS che non richiede httpfs ed evita il bug DuckDB
+# "Information loss on integer cast"; per i path gs:///glob serve httpfs.
+
+_GCS_HTTPFS_CONFIG: dict[str, str] = {
     "s3_endpoint": "storage.googleapis.com",
     "s3_region": "auto",
     "s3_access_key_id": "",
     "s3_secret_access_key": "",
     "s3_use_ssl": "true",
 }
+
+# Legacy: mantenuto per backward compat, non usato internamente.
+GCS_S3_CONFIG: dict[str, str] = dict(_GCS_HTTPFS_CONFIG)
+
+
+def gcs_httpfs_config() -> GcsHttpfsConfig:
+    """Restituisce una copia della configurazione httpfs per GCS pubblico.
+
+    La copia è indipendente dallo stato interno del package: modificarla non
+    altera le chiamate successive né ``GCS_S3_CONFIG`` legacy.
+    """
+    return {
+        "s3_endpoint": _GCS_HTTPFS_CONFIG["s3_endpoint"],
+        "s3_region": _GCS_HTTPFS_CONFIG["s3_region"],
+        "s3_access_key_id": _GCS_HTTPFS_CONFIG["s3_access_key_id"],
+        "s3_secret_access_key": _GCS_HTTPFS_CONFIG["s3_secret_access_key"],
+        "s3_use_ssl": _GCS_HTTPFS_CONFIG["s3_use_ssl"],
+    }
+
 
 # Memory limit DuckDB: override via env DUCKDB_MEMORY_LIMIT (es. "4GB"),
 # altrimenti il default 2GB. Il parametro config di safe_connect vince su tutto.
@@ -105,7 +135,7 @@ def _apply_env_settings(con: duckdb.DuckDBPyConnection) -> None:
 def open_connection(
     database: str = ":memory:",
     extensions: list[str] | None = None,
-    config: dict[str, Any] | None = None,
+    config: Mapping[str, Any] | None = None,
     client: str | None = None,
 ) -> Any:
     """Apre una connessione DuckDB con la config del Lab, senza context manager.
@@ -117,7 +147,7 @@ def open_connection(
     Args:
         database: Path al database o ``":memory:"`` (default).
         extensions: Lista di estensioni DuckDB (``["httpfs"]``, ``["icu"]``).
-        config: Config DuckDB (es. ``GCS_S3_CONFIG``). Sovrascrive i default.
+        config: Config DuckDB (es. ``gcs_httpfs_config()``). Sovrascrive i default.
         client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``.
             Vuoto o soli spazi = nessun override (si usa l'env).
 
@@ -152,7 +182,7 @@ def open_connection(
 def safe_connect(
     database: str = ":memory:",
     extensions: list[str] | None = None,
-    config: dict[str, Any] | None = None,
+    config: Mapping[str, Any] | None = None,
     client: str | None = None,
 ) -> Generator[Any, None, None]:
     """Context manager per connessioni DuckDB.
@@ -164,7 +194,7 @@ def safe_connect(
     Args:
         database: Path al database o ``":memory:"`` (default).
         extensions: Lista di estensioni DuckDB (``["httpfs"]``, ``["icu"]``).
-        config: Config DuckDB (es. ``GCS_S3_CONFIG``). Sovrascrive i default,
+        config: Config DuckDB (es. ``gcs_httpfs_config()``). Sovrascrive i default,
             incluse le env var.
         client: Nome per i usage log GCS; vince su ``DCL_CLIENT_NAME``.
             Vuoto o soli spazi = nessun override (si usa l'env). Utile
@@ -211,7 +241,9 @@ def gcs_connect(
     # è mai stato usato, ma il pattern resta simmetrico e il routing corretto).
     needs_httpfs = s.startswith(("s3://", "s3:/", "gs://", "gs:/"))
     if needs_httpfs:
-        with safe_connect(database=database, extensions=["httpfs"], config=GCS_S3_CONFIG) as con:
+        with safe_connect(
+            database=database, extensions=["httpfs"], config=gcs_httpfs_config()
+        ) as con:
             yield con
     else:
         with safe_connect(database=database) as con:

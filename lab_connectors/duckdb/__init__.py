@@ -35,9 +35,22 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
-from lab_connectors.duckdb.core import gcs_connect, open_connection, safe_connect
+from lab_connectors.duckdb.core import (
+    GcsHttpfsConfig,
+    gcs_connect,
+    gcs_httpfs_config,
+    open_connection,
+    safe_connect,
+)
 
-__all__ = ["GCS_S3_CONFIG", "gcs_connect", "open_connection", "safe_connect"]
+__all__ = [
+    "GCS_S3_CONFIG",
+    "GcsHttpfsConfig",
+    "gcs_connect",
+    "gcs_httpfs_config",
+    "open_connection",
+    "safe_connect",
+]
 
 
 def __getattr__(name: str) -> Any:
