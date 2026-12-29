@@ -25,7 +25,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: dataciviclab/.github/actions/python-setup@main
+      # SHA immutabile di dataciviclab/.github main al 2026-12-29 (aggiornare qui).
+      - uses: dataciviclab/.github/actions/python-setup@20b6b7dd1f0e0a1e2ad3569b4fce0be53a97dffb
         with:
           python-version: "3.12"
           install-extras: "dev,mcp,gcs,duckdb"
@@ -81,7 +82,6 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
-      contents: write
       id-token: write
     steps:
       - uses: actions/download-artifact@v8
@@ -91,12 +91,29 @@ jobs:
 
       - uses: pypa/gh-action-pypi-publish@release/v1
 
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Crea GitHub Release con note
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            --title "lab-connectors $GITHUB_REF_NAME" \
-            --generate-notes \
+          PREV=$(git tag --sort=-v:refname | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          args=(
+            "$GITHUB_REF_NAME"
+            --title "lab-connectors $GITHUB_REF_NAME"
+            --generate-notes
             --verify-tag
+          )
+          if [ -n "$PREV" ]; then
+            args+=(--notes-start-tag "$PREV")
+          fi
+          gh release create "${args[@]}"

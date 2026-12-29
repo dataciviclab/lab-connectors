@@ -15,8 +15,9 @@
   sezioni per `discovery`, `branding`, `formatters`, `theme`, `sql_page`,
   `open_connection`, `gcs_httpfs_config` e contratto completo di `probe_url_headers`.
 - Release workflow: gate test offline (`-m "not smoke"` con extra
-  `dev,mcp,gcs,duckdb`, via action org `python-setup`), verifica tag su `main`
-  e smoke della wheel, creazione GitHub Release con note generate.
+  `dev,mcp,gcs,duckdb`, via action org `python-setup` pinnata a SHA), verifica
+  tag su `main` e smoke della wheel; publish PyPI trusted; GitHub Release con
+  note generate in job separato (`contents: write` solo lì).
 
 ### Changed
 
