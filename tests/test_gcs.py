@@ -47,10 +47,13 @@ class GcsListObjectsTest(unittest.TestCase):
         if results:
             self.assertIn("name", results[0])
 
-    def test_list_empty_prefix(self) -> None:
-        """List con prefix inesistente ritorna lista vuota."""
-        results = list_objects("dataciviclab-clean", prefix="__nonexistent__", limit=5, auth=False)
+    @patch("lab_connectors.gcs.client._http_get_json")
+    def test_list_empty_prefix(self, mock_get_json) -> None:
+        """List con prefix inesistente ritorna lista vuota (offline, senza GCS)."""
+        mock_get_json.return_value = {"items": []}
+        results = list_objects("test-bucket", prefix="__nonexistent__", limit=5, auth=False)
         self.assertEqual(results, [])
+        mock_get_json.assert_called_once()
 
     @patch("lab_connectors.gcs.client._http_get_json")
     def test_list_http_parse(self, mock_get_json) -> None:

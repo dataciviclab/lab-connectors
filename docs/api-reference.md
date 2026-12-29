@@ -417,6 +417,8 @@ pip install lab-connectors[duckdb]
 
 **Superficie pubblica del package `lab_connectors.duckdb`:** `safe_connect`, `open_connection`, `gcs_connect`, `gcs_httpfs_config`, `GcsHttpfsConfig` (Stable); `GCS_S3_CONFIG` (Deprecated). I moduli ufficiali `lab_connectors.duckdb.queries` e `lab_connectors.duckdb.sql_page` si importano direttamente dal proprio modulo; `lab_connectors.duckdb.core` e gli helper con prefisso `_` sono interni.
 
+> **Limite bucket privati:** `load_clean`, `query_clean`, `gcs_connect` e `gcs_httpfs_config` sono Stable ma leggono oggi bucket **pubblici** (HTTPS o `gs://` anonimo; gli esempi usano `dataciviclab-clean`). Per leggere CLEAN quando sarà privato servono URL firmati (`clean_url`/`signed_url`, con extra `[gcs]`) e l'adeguamento dei consumer.
+
 ### `safe_connect()` — connessione generica
 
 Imposta `memory_limit='2GB'` e `PRAGMA disable_progress_bar`.
