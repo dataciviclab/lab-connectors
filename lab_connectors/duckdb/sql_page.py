@@ -1,18 +1,19 @@
 """Pagina SQL interattiva riutilizzabile per ogni dashboard Streamlit.
 
-Replica l'UX di lab-dashboard/pages/09_Query_SQL.py, ma usando
-lab_connectors.registry invece di lab-dashboard.sources.load_catalog().
+Interroga esclusivamente le tabelle **MART** pubblicate nel registry
+(``registry.marts``): la pagina condivisa è MART-first e non espone più
+CLEAN come canale SQL arbitrario. La tabella virtuale canonica è
+``mart_input``; ``clean_input`` resta un alias di compatibilità per le query
+e i template esistenti.
 """
 
 from __future__ import annotations
 
-import logging
 import time
 from typing import Any
 
-import pandas as pd
-
-logger = logging.getLogger(__name__)
+MART_CTE = "mart_input"
+LEGACY_CTE = "clean_input"
 
 
 def render_sql_query(
@@ -24,8 +25,8 @@ def render_sql_query(
     title: str = "🧪 Query SQL",
     description: str = (
         "Scrivi query SQL sui dataset pubblici. "
-        "Usa ``clean_input`` come nome della tabella virtuale — "
-        "viene risolta automaticamente sui Parquet GCS."
+        "Usa ``mart_input`` (alias legacy ``clean_input``) come nome della tabella "
+        "virtuale — viene risolta automaticamente sulla tabella MART selezionata."
     ),
     max_rows: int = 1000,
     templates: dict[str, str | None] | None = None,
@@ -33,10 +34,11 @@ def render_sql_query(
     """Render a complete SQL query page.
 
     Args:
-        registry: Registry object (da load_registry()).
-        years: Anni disponibili (se None, presi dal registry).
-        prefix: Prefisso GCS per il path contract.
-        default_slug: Slug preselezionato (se None, primo del registry).
+        registry: Registry object (da load_registry()) con la sezione ``marts``.
+        years: Ignorato (compatibilità della firma); l'anno viene dalla tabella MART.
+        prefix: Ignorato (compatibilità della firma); il path viene da
+            ``mart.location.path`` nel registry.
+        default_slug: Slug dataset preselezionato (se None, primo con MART).
         title: Titolo della pagina.
         description: Descrizione sotto il titolo.
         max_rows: Numero massimo di righe da restituire.
@@ -52,13 +54,16 @@ def render_sql_query(
     st.title(title)
     st.markdown(description)
 
-    # ── Dataset disponibili ────────────────────────────────────────────────────
-    datasets = _get_datasets_with_columns(registry)
+    # ── Dataset con almeno una tabella MART ────────────────────────────────────
+    datasets = _get_datasets_with_marts(registry)
     slug_list = [ds["slug"] for ds in datasets]
     slug_to_ds = {ds["slug"]: ds for ds in datasets}
 
     if not slug_list:
-        st.error("Nessun dataset trovato nel registry.")
+        st.error(
+            "Nessun dataset con tabelle **MART** nel registry. "
+            "La pagina SQL interroga solo il layer MART."
+        )
         return
 
     # ── Selectbox dataset ──────────────────────────────────────────────────────
@@ -70,47 +75,48 @@ def render_sql_query(
         "📋 Dataset",
         slug_list,
         index=idx,
-        format_func=lambda s: f"{s} ({len(slug_to_ds[s]['columns'])} colonne)",
+        format_func=lambda s: f"{s} ({len(slug_to_ds[s]['marts'])} MART)",
     )
 
     ds_info = slug_to_ds[selected_slug]
+    marts = ds_info["marts"]
+    mart_by_slug = {m["slug"]: m for m in marts}
 
-    # ── Schema colonne ─────────────────────────────────────────────────────────
-    if ds_info["columns"]:
-        with st.expander(f"Schema: {selected_slug}", expanded=False):
-            st.dataframe(
-                pd.DataFrame(ds_info["columns"]),
-                width="stretch",
-                hide_index=True,
-            )
-
-    # ── Anni disponibili ──────────────────────────────────────────────────────
-    # Usa il period dal registry per il dataset selezionato
-    period = ds_info.get("period", {})
-    start = period.get("start")
-    end = period.get("end")
-
-    if years:
-        ds_years = years
-    elif start and end:
-        ds_years = list(range(start, end + 1))
+    # ── Selectbox tabella MART (se il dataset ne ha più di una) ───────────────
+    if len(marts) == 1:
+        selected_mart = marts[0]
     else:
-        ds_years = [2026]
-
-    if ds_info.get("location_path"):
-        # il layout reale viene da location.path: `period` resta solo un'etichetta
-        st.caption(
-            f"Periodo nel registry: {ds_years[0]}–{ds_years[-1]} ({len(ds_years)} anni) · "
-            "file clean risolti dal layout (``location.path``)"
+        selected_mart_slug = st.selectbox(
+            "📊 Tabella MART",
+            list(mart_by_slug),
+            format_func=lambda m: _mart_label(mart_by_slug[m]),
         )
-    else:
-        st.caption(
-            f"Anni: {ds_years[0]}–{ds_years[-1]} ({len(ds_years)} anni) · "
-            f"CTE ``clean_input`` risolta su {len(ds_years)} file Parquet"
+        selected_mart = mart_by_slug[selected_mart_slug]
+
+    mart_meta = [f"layout `{selected_mart['layout']}`"]
+    if selected_mart.get("year") is not None:
+        mart_meta.append(f"anno `{selected_mart['year']}`")
+    if selected_mart.get("primary_key"):
+        mart_meta.append("PK " + ", ".join(f"`{k}`" for k in selected_mart["primary_key"]))
+    st.caption(f"Tabella MART: `{selected_mart['slug']}` · " + " · ".join(mart_meta))
+
+    with st.expander(f"MART: {selected_mart['slug']}", expanded=False):
+        st.markdown(
+            "\n".join(
+                [
+                    f"- **Tabella**: `{selected_mart['table']}`",
+                    f"- **Layout**: `{selected_mart['layout']}`",
+                    f"- **Anno**: `{selected_mart['year']}`",
+                    f"- **Primary key**: `{', '.join(selected_mart['primary_key']) or '—'}`",
+                    f"- **Location**: `{selected_mart['location_path']}`",
+                    "",
+                    "Colonne: esegui `DESCRIBE SELECT * FROM mart_input` nel riquadro SQL.",
+                ]
+            )
         )
 
     # ── Template (opzionali) ───────────────────────────────────────────────────
-    default_sql = _default_query(selected_slug)
+    default_sql = _default_query(selected_mart["slug"])
     if templates:
         template_name = st.selectbox("Template", list(templates.keys()))
         template_sql = templates.get(template_name)
@@ -125,7 +131,10 @@ def render_sql_query(
         height=150,
         key="sql_query_sql",
         label_visibility="collapsed",
-        help="Usa 'clean_input' come tabella. La CTE viene risolta automaticamente.",
+        help=(
+            "Usa `mart_input` (alias legacy `clean_input`) come tabella. "
+            "La CTE viene risolta automaticamente sulla tabella MART selezionata."
+        ),
     )
 
     # ── Pulsanti ───────────────────────────────────────────────────────────────
@@ -152,9 +161,10 @@ def render_sql_query(
             if len(entry["sql"]) > 60:
                 label += "…"
             col_a, col_b = st.columns([6, 1])
+            ref = f"{entry['slug']}.{entry['table']}" if entry.get("table") else entry["slug"]
             with col_a:
                 if st.button(
-                    f"`{entry['slug']}` {label}",
+                    f"`{ref}` {label}",
                     key=f"hist_{i}",
                     help=f"{entry['rows']} righe · {entry['time']}",
                 ):
@@ -168,38 +178,23 @@ def render_sql_query(
 
     # ── Esecuzione query ───────────────────────────────────────────────────────
     if execute:
-        with st.spinner(f"Esecuzione su `{selected_slug}` via DuckDB…"):
+        with st.spinner(f"Esecuzione su `{selected_slug}.{selected_mart['table']}` via DuckDB…"):
             try:
-                # layout del dataset → URL GCS. `location.path` è il contratto del
-                # toolkit; se il registry non lo espone (dataset mart-only) non c'è
-                # nessun layer clean da interrogare.
-                location_path = ds_info.get("location_path", "")
+                location_path = selected_mart.get("location_path", "")
                 if not location_path:
                     st.info(
-                        "Questo dataset non espone un layer **clean** "
-                        "(`location.path` assente nel registry, tipicamente un dataset "
-                        "mart-only): non è interrogabile qui."
+                        "Questa tabella **MART** non espone `location.path` nel registry: "
+                        "non è interrogabile da qui."
                     )
                     return
                 urls = _urls_from_location(location_path)
                 if not urls:
-                    # location.path c'è ma il layout non risolve (glob senza match,
-                    # registry disallineato). Ricadiamo sulla convenzione per anno:
-                    # per i dataset con offset 1 è il comportamento che dava 404,
-                    # quindi va reso visibile invece di restare silenzioso.
-                    logger.warning(
-                        "layout non risolto da location.path (%s): fallback sugli anni %s-%s",
-                        location_path,
-                        ds_years[0],
-                        ds_years[-1],
+                    st.warning(
+                        "Layout MART non risolto dal registry "
+                        f"(`{location_path}`) o nessun file trovato. "
+                        "La pagina SQL non ricade su CLEAN."
                     )
-                    st.caption(
-                        "⚠️ Layout non risolto dal registry: file clean dedotti dagli anni "
-                        f"{ds_years[0]}–{ds_years[-1]}."
-                    )
-                    urls = _urls_from_years(
-                        selected_slug, prefix, ds_years, ds_info.get("multi_file", True)
-                    )
+                    return
                 wrapped_sql = _build_query(sql, _cte_from_urls(urls), max_rows)
 
                 # Esegui
@@ -241,7 +236,9 @@ def render_sql_query(
                     st.download_button(
                         ":material/download: Scarica CSV",
                         data=csv_data,
-                        file_name=f"{selected_slug}_query_{int(time.time())}.csv",
+                        file_name=(
+                            f"{selected_slug}_{selected_mart['table']}_query_{int(time.time())}.csv"
+                        ),
                         mime="text/csv",
                     )
 
@@ -249,6 +246,7 @@ def render_sql_query(
                 st.session_state.sql_history.append(
                     {
                         "slug": selected_slug,
+                        "table": selected_mart["table"],
                         "sql": sql,
                         "rows": n_rows,
                         "time": f"{elapsed:.2f}s",
@@ -263,8 +261,8 @@ def render_sql_query(
                 st.error(f"Errore durante l'esecuzione: {e}")
                 if "404" in str(e):
                     st.info(
-                        "Il file Parquet non è stato trovato su GCS. "
-                        "Prova con un anno diverso — potrebbe non essere stato pubblicato."
+                        "Il file Parquet MART non è stato trovato su GCS. "
+                        "Controlla la tabella o il layout nel registry."
                     )
                 if "wrapped_sql" in locals():
                     with st.expander("SQL che ha causato l'errore", expanded=True):
@@ -274,83 +272,118 @@ def render_sql_query(
 # ── Helper interni ─────────────────────────────────────────────────────────────
 
 
-def _get_datasets_with_columns(registry: Any) -> list[dict[str, Any]]:
-    """Extract datasets with columns from registry."""
-    datasets = []
-    for ds in registry.datasets:
-        cols = [
-            {
-                "colonna": c.name,
-                "tipo": c.type,
-                "ruolo": c.role,
-                "descrizione": c.description or "",
-            }
-            for c in (ds.columns or [])
-        ]
+def _mart_info(mart: Any) -> dict[str, Any]:
+    """Metadati serializzabili di una tabella ``Mart`` del registry."""
+    location = getattr(mart, "location", None)
+    dataset = str(getattr(mart, "dataset", "") or "")
+    table = str(getattr(mart, "table", "") or "")
+    slug = str(getattr(mart, "slug", "") or f"{dataset}__{table}")
+    return {
+        "slug": slug,
+        "dataset": dataset,
+        "table": table,
+        "layout": str(getattr(mart, "layout", "") or "flat"),
+        "year": getattr(mart, "year", None),
+        "primary_key": list(getattr(mart, "primary_key", []) or []),
+        "location_path": str(getattr(location, "path", "") or ""),
+    }
+
+
+def _get_datasets_with_marts(registry: Any) -> list[dict[str, Any]]:
+    """Dataset del registry con le rispettive tabelle MART.
+
+    Include anche eventuali dataset presenti solo in ``marts`` (non nei
+    ``datasets`` del registry) così nessuna tabella pubblicata resta invisibile.
+    I dataset senza MART sono esclusi: la pagina SQL è MART-first.
+    """
+    marts_by_dataset: dict[str, list[dict[str, Any]]] = {}
+    for mart in getattr(registry, "marts", None) or []:
+        info = _mart_info(mart)
+        if not info["dataset"]:
+            continue
+        marts_by_dataset.setdefault(info["dataset"], []).append(info)
+
+    datasets: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for ds in getattr(registry, "datasets", None) or []:
+        slug = str(getattr(ds, "slug", "") or "")
+        if not slug or slug in seen:
+            continue
+        marts = marts_by_dataset.get(slug, [])
+        if not marts:
+            continue
+        seen.add(slug)
         datasets.append(
             {
-                "slug": ds.slug,
-                "name": ds.name,
-                "description": ds.description or "",
-                "period": ds.period or {},
-                "multi_file": ds.location.multi_file if ds.location else True,
-                "location_path": ds.location.path if ds.location else "",
-                "columns": cols,
+                "slug": slug,
+                "name": str(getattr(ds, "name", "") or ""),
+                "description": str(getattr(ds, "description", "") or ""),
+                "marts": marts,
             }
         )
+    for slug, marts in marts_by_dataset.items():
+        if slug in seen:
+            continue
+        seen.add(slug)
+        datasets.append({"slug": slug, "name": slug, "description": "", "marts": marts})
+    datasets.sort(key=lambda ds: ds["slug"])
     return datasets
 
 
+def _mart_label(mart: dict[str, Any]) -> str:
+    """Etichetta leggibile per il selectbox delle tabelle MART."""
+    parts = [str(mart["table"])]
+    layout = mart.get("layout")
+    if layout:
+        parts.append(str(layout))
+    if mart.get("year") is not None:
+        parts.append(str(mart["year"]))
+    return f"{parts[0]} ({' · '.join(parts[1:])})" if len(parts) > 1 else parts[0]
+
+
 def _urls_from_location(location_path: str) -> list[str]:
-    """URL HTTPS dei parquet clean descritti da ``location.path``.
+    """URL HTTPS pubblici dei parquet MART descritti da ``location.path``.
 
     Delega a ``lab_connectors.gcs.paths.location_urls`` (contratto unico
     condiviso con Explorer e dashboard). Ritorna ``[]`` se il path non è
-    ``gs://``, se il glob non produce match o se il listing fallisce: il
-    chiamante ricade sulla ricostruzione per anno.
+    ``gs://``, se il glob non produce match o se il listing fallisce: la
+    pagina lo mostra e non ricade su CLEAN.
     """
     from lab_connectors.gcs.paths import location_urls
 
     try:
         return location_urls(location_path)
-    except Exception:  # rete/permessi: meglio il fallback che un errore in pagina
+    except Exception:  # rete/permessi: la pagina mostra l'avviso
         return []
 
 
 def _cte_from_urls(urls: list[str]) -> str:
-    """CTE ``clean_input`` da una lista di URL parquet."""
-    if len(urls) == 1:
-        return f"SELECT * FROM read_parquet('{urls[0]}')"
-    paths = "', '".join(urls)
+    """CTE della tabella virtuale da una lista di URL parquet."""
+    quoted = [u.replace("'", "''") for u in urls]
+    if len(quoted) == 1:
+        return f"SELECT * FROM read_parquet('{quoted[0]}')"
+    paths = "', '".join(quoted)
     return f"SELECT * FROM read_parquet(['{paths}'])"
 
 
 def _build_query(sql: str, cte_expr: str, max_rows: int) -> str:
-    """Wrap user SQL with CTE and LIMIT."""
+    """Wrap user SQL with MART CTE, legacy alias and LIMIT."""
     q = sql.strip().rstrip(";")
-    if not q.upper().startswith("WITH"):
-        q = f"WITH clean_input AS ({cte_expr}) {q}"
+    ctes = f"{MART_CTE} AS ({cte_expr}), {LEGACY_CTE} AS (SELECT * FROM {MART_CTE})"
+    if q.upper().startswith("WITH"):
+        rest = q[4:].lstrip()
+        if rest.upper().startswith("RECURSIVE"):
+            rest = rest[len("RECURSIVE") :].lstrip()
+            q = f"WITH RECURSIVE {ctes}, {rest}"
+        else:
+            q = f"WITH {ctes}, {rest}"
+    else:
+        q = f"WITH {ctes} {q}"
     if "LIMIT" not in q.upper():
         q += f" LIMIT {max_rows}"
     return q
 
 
 def _default_query(slug: str) -> str:
-    """Default query for a slug."""
-    return "SELECT * FROM clean_input LIMIT 10"
-
-
-def _urls_from_years(
-    slug: str, prefix: str, years: list[int], multi_file: bool = True
-) -> list[str]:
-    """URL clean dagli anni (convenzione ``{prefix}{slug}/{year}/...``).
-
-    Usata solo se ``location.path`` non risolve: è la convenzione storica, che
-    assume che gli anni passati siano anche i nomi delle cartelle. Tiene
-    ``prefix`` e ``multi_file`` significativi per i registry che non espongono
-    ``location.path``.
-    """
-    from lab_connectors.gcs.paths import https_url
-
-    anni = years if multi_file else years[-1:]
-    return [https_url("clean", "clean_parquet", slug=slug, year=y, prefix=prefix) for y in anni]
+    """Default query for a mart slug."""
+    return f"SELECT * FROM {MART_CTE} LIMIT 10"

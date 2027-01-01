@@ -173,7 +173,10 @@ il file locale manca). Con `registry=` il prefix GCS viene derivato da
 
 `render_sql_query()` del modulo ufficiale `lab_connectors.duckdb.sql_page` monta
 la pagina SQL Streamlit condivisa; richiede `streamlit` nel consumer e `pandas`
-dall'extra `[duckdb]`.
+dall'extra `[duckdb]`. È **MART-first**: seleziona dataset e tabella da
+`registry.marts`, risolve `mart.location.path` (flat/year/glob, MART pubblico) e
+non usa CLEAN. La tabella virtuale canonica è `mart_input`; `clean_input` resta
+un alias di compatibilità per query e template esistenti.
 
 ## Registry
 
