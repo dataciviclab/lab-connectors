@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.1 — 2027-01-02
+
+### Changed
+
+- Pagina SQL condivisa: esecuzione delle query temporaneamente sospesa per
+  manutenzione. Elenco dei dataset e schema restano consultabili.
+
 ## 0.22.0 — 2026-12-28
 
 ### Added
