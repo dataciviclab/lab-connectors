@@ -27,6 +27,7 @@ def _app() -> None:
     )
 
 
+@pytest.mark.policy
 def test_nessuna_query_eseguibile(monkeypatch: pytest.MonkeyPatch) -> None:
     testing = pytest.importorskip("streamlit.testing.v1")
 
