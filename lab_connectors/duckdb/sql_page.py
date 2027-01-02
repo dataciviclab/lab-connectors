@@ -14,6 +14,11 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+EXECUTION_PAUSED = (
+    "L'esecuzione delle query è temporaneamente sospesa per manutenzione. "
+    "Le altre pagine della dashboard funzionano normalmente."
+)
+
 
 def render_sql_query(
     *,
@@ -117,6 +122,8 @@ def render_sql_query(
         if template_sql:
             default_sql = template_sql
 
+    st.info(EXECUTION_PAUSED)
+
     # ── Editor SQL ─────────────────────────────────────────────────────────────
     default_sql = st.session_state.get("sql_query_sql", default_sql)
     sql = st.text_area(
@@ -131,11 +138,9 @@ def render_sql_query(
     # ── Pulsanti ───────────────────────────────────────────────────────────────
     col_exec, col_hist = st.columns([3, 1])
     with col_exec:
-        execute = st.button(
-            "▶️ Esegui",
-            type="primary",
-            width="stretch",
-        )
+        st.button("▶️ Esegui", type="primary", width="stretch", disabled=True)
+        # Non dipende dal pulsante: nessuna interazione può avviare una query.
+        execute = False
     with col_hist:
         show_hist = st.button(
             "📜 Storico",
