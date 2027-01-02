@@ -604,7 +604,7 @@ df = load_mart_table("senato_corpus", "mart_atti", 2026, source="gcs")
 
 ### `duckdb.sql_page` — pagina SQL Streamlit (modulo ufficiale)
 
-`render_sql_query(*, registry, years=None, prefix="", default_slug=None, title=..., description=..., max_rows=1000, templates=None) -> None` è il componente UI condiviso che monta la pagina di query SQL sulle dashboard Streamlit.
+`render_sql_query(*, registry, years=None, prefix="", default_slug=None, title=..., description=..., max_rows=1000, templates=None) -> None` è il componente UI condiviso che monta la pagina di query SQL sulle dashboard Streamlit. È **MART-first**: legge `registry.marts`, fa scegliere dataset e tabella MART, risolve `mart.location.path` (layout `flat`/`year`/`glob`) e interroga solo MART pubblico — nessun fallback CLEAN. La tabella virtuale canonica è `mart_input`; `clean_input` resta un alias di compatibilità. `years` e `prefix` sono mantenuti solo per compatibilità della firma (la risoluzione usa il registry).
 
 ```python
 from lab_connectors.duckdb.sql_page import render_sql_query
@@ -612,7 +612,6 @@ from lab_connectors.registry import load_registry
 
 render_sql_query(
     registry=load_registry("registry/registry.json"),
-    prefix="mio-repo/",
     default_slug="mio_dataset",
 )
 ```
